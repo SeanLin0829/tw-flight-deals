@@ -1,0 +1,101 @@
+name: Taipei JP-KR Flight Deals Monitor
+
+on:
+  schedule:
+    # 台灣時間 (UTC+8) 每日 08:47 與 21:17（刻意避開整點以減少排隊延遲）
+    - cron: "47 0 * * *"
+    - cron: "17 13 * * *"
+  workflow_dispatch:
+    inputs:
+      cities:
+        description: "選填：僅測試特定城市（空白代表全部 7 城，例：OKA KIX）"
+        required: false
+        default: ""
+        type: string
+      no_email:
+        description: "僅掃描產報表、不寄信（測試用）"
+        required: false
+        default: false
+        type: boolean
+
+permissions:
+  contents: write
+
+concurrency:
+  group: tw-flight-deals-monitor
+  cancel-in-progress: false
+
+jobs:
+  scan-and-notify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    env:
+      TZ: Asia/Taipei
+      GMAIL_SENDER: ${{ secrets.GMAIL_SENDER }}
+      GMAIL_APP_PASSWORD: ${{ secrets.GMAIL_APP_PASSWORD }}
+      GMAIL_RECIPIENT: ${{ secrets.GMAIL_RECIPIENT }}
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: "pip"
+          cache-dependency-path: "requirements.txt"
+
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt
+
+      - name: Run unit tests sanity check
+        run: pytest -q
+
+      - name: Run flight deals scan & send Dusk email
+        env:
+          INPUT_CITIES: ${{ inputs.cities }}
+          INPUT_NO_EMAIL: ${{ inputs.no_email }}
+        run: |
+          ARGS=(--concurrency 2)
+          if [ "$INPUT_NO_EMAIL" = "true" ]; then
+            ARGS+=(--no-email)
+          fi
+          if [ -n "$INPUT_CITIES" ]; then
+            read -r -a CITY_ARR <<< "$INPUT_CITIES"
+            ARGS+=(--cities "${CITY_ARR[@]}")
+          fi
+          echo "Executing: python main.py ${ARGS[*]}"
+          python main.py "${ARGS[@]}"
+
+      - name: Persist private historical database to repository
+        if: success()
+        run: |
+          if [ ! -f data/flight_prices.db ]; then
+            echo "No database file to commit."
+            exit 0
+          fi
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add data/flight_prices.db
+          if git diff --cached --quiet; then
+            echo "Database unchanged, skipping commit."
+          else
+            git commit -m "chore(data): update flight price history ($(date +'%Y-%m-%d %H:%M %Z'))"
+            git pull --rebase --autostash
+            git push
+          fi
+
+      - name: Upload HTML report & scan logs
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: flight-report-${{ github.run_number }}
+          path: |
+            reports/latest.html
+            reports/latest.csv
+            logs/
+          retention-days: 14
+          if-no-files-found: ignore

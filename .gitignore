@@ -1,0 +1,20 @@
+# Environment & Secrets（絕對不可上傳至 GitHub！）
+.env
+.env.*
+!.env.example
+
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+.venv/
+venv/
+.pytest_cache/
+
+# Runtime generated reports & logs
+# 註：data/flight_prices.db 刻意納入 Private Repo 追蹤，讓 GitHub Actions 雲端排程持續累積 90 天私人歷史票價庫
+data/*.sqlite*
+data/*.db-journal
+data/*.db-wal
+reports/
+logs/
