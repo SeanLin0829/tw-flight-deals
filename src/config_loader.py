@@ -99,11 +99,17 @@ class EmailCredentials:
     recipient: str
 
     @property
+    def recipients(self) -> list[str]:
+        """支援逗號、分號或換行分隔多位收件人（例如 a@gmail.com,b@gmail.com）。"""
+        normalized = self.recipient.replace(";", ",").replace("\n", ",")
+        return [addr.strip() for addr in normalized.split(",") if addr.strip()]
+
+    @property
     def is_configured(self) -> bool:
         return bool(
             self.sender
             and self.app_password
-            and self.recipient
+            and self.recipients
             and "your_email@" not in self.sender
             and "xxxx" not in self.app_password.lower()
         )

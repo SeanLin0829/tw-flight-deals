@@ -595,17 +595,32 @@ def send_test_email(config: AppConfig) -> bool:
     )
 
 
+def parse_recipients(recipient: str | list[str]) -> list[str]:
+    """將收件人字串（支援逗號、分號或換行分隔）或清單正規化為乾淨的 Email 清單。"""
+    if isinstance(recipient, list):
+        items = recipient
+    else:
+        items = recipient.replace(";", ",").replace("\n", ",").split(",")
+    cleaned: list[str] = []
+    for addr in items:
+        s = addr.strip()
+        if s and s not in cleaned:
+            cleaned.append(s)
+    return cleaned
+
+
 def build_email_message(
     *,
     sender: str,
-    recipient: str,
+    recipient: str | list[str],
     subject: str,
     plain_body: str,
     html_body: str,
     attachment_path: Path | None = None,
     attachment_name: str | None = None,
 ) -> MIMEMultipart:
-    """組裝 MIME 信件（有附件時採 mixed + alternative 結構，確保 Gmail 內文與 HTML 附件皆正常顯示）。"""
+    """組裝 MIME 信件（支援多位收件人；有附件時採 mixed + alternative 結構）。"""
+    recipients = parse_recipients(recipient)
     alt_part = MIMEMultipart("alternative")
     alt_part.attach(MIMEText(plain_body, "plain", "utf-8"))
     alt_part.attach(MIMEText(html_body, "html", "utf-8"))
@@ -625,7 +640,7 @@ def build_email_message(
 
     msg["Subject"] = subject
     msg["From"] = sender
-    msg["To"] = recipient
+    msg["To"] = ", ".join(recipients)
     return msg
 
 
@@ -633,16 +648,20 @@ def _send_smtp(
     *,
     sender: str,
     app_password: str,
-    recipient: str,
+    recipient: str | list[str],
     subject: str,
     plain_body: str,
     html_body: str,
     attachment_path: Path | None = None,
     attachment_name: str | None = None,
 ) -> bool:
+    recipients = parse_recipients(recipient)
+    if not recipients:
+        raise ValueError("未設定有效的收件人 Email（GMAIL_RECIPIENT）")
+
     msg = build_email_message(
         sender=sender,
-        recipient=recipient,
+        recipient=recipients,
         subject=subject,
         plain_body=plain_body,
         html_body=html_body,
@@ -654,8 +673,8 @@ def _send_smtp(
     clean_password = app_password.replace(" ", "")
     with smtplib.SMTP_SSL("smtp.gmail.com", 465, timeout=30) as server:
         server.login(sender, clean_password)
-        server.sendmail(sender, [recipient], msg.as_string())
+        server.sendmail(sender, recipients, msg.as_string())
 
     attach_note = f"（附檔：{attachment_name or attachment_path.name}）" if attachment_path else ""
-    logger.info("已成功寄出 Email 通知給 %s（主旨：%s）%s", recipient, subject, attach_note)
+    logger.info("已成功寄出 Email 通知給 %s（主旨：%s）%s", ", ".join(recipients), subject, attach_note)
     return True

@@ -14,6 +14,7 @@ from src.database import FlightDatabase
 from src.fetcher import FlightOffer, parse_google_flights_html
 from src.notifier import (
     build_email_message,
+    parse_recipients,
     render_daily_digest_email_html,
     render_deal_email_html,
     select_city_floors_for_digest,
@@ -505,16 +506,22 @@ def test_email_top_deals_pto_cap_daily_digest_and_report_features(tmp_path: Path
     assert "hero-grid" in content
     assert "私人歷史庫已累積" in content
 
-    # 驗證 MIME 附件組裝（mixed + alternative + base64 HTML 報表附件）
+    # 驗證多位收件人解析與 MIME 附件組裝（mixed + alternative + base64 HTML 報表附件）
+    assert parse_recipients("a@example.com, b@example.com; c@example.com, a@example.com") == [
+        "a@example.com",
+        "b@example.com",
+        "c@example.com",
+    ]
     msg = build_email_message(
         sender="a@example.com",
-        recipient="b@example.com",
+        recipient="b@example.com, c@example.com",
         subject="測試附檔",
         plain_body="plain",
         html_body="<p>body</p>",
         attachment_path=html_path,
         attachment_name="tw_flight_deals_test.html",
     )
+    assert msg["To"] == "b@example.com, c@example.com"
     assert msg.get_content_type() == "multipart/mixed"
     parts = msg.get_payload()
     assert len(parts) == 2
