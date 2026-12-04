@@ -19,6 +19,46 @@ from src.config_loader import AppConfig
 logger = logging.getLogger(__name__)
 
 
+def build_skyscanner_url(
+    origin: str,
+    dest: str,
+    depart_date: date,
+    return_date: date,
+    *,
+    adults: int = 1,
+    direct_only: bool = True,
+) -> str:
+    """產生自動帶入機場、去回日期與直飛篩選的 Skyscanner 台灣站比價連結。"""
+    dep_code = depart_date.strftime("%y%m%d")
+    ret_code = return_date.strftime("%y%m%d")
+    direct_flag = "true" if direct_only else "false"
+    return (
+        f"https://www.skyscanner.com.tw/transport/flights/"
+        f"{origin.lower()}/{dest.lower()}/{dep_code}/{ret_code}/"
+        f"?adults={adults}&adultsv2={adults}&cabinclass=economy&preferdirects={direct_flag}&rtn=1"
+    )
+
+
+def build_tripcom_url(
+    origin: str,
+    dest: str,
+    depart_date: date,
+    return_date: date,
+    *,
+    adults: int = 1,
+    direct_only: bool = True,
+    currency: str = "TWD",
+) -> str:
+    """產生自動帶入機場、去回日期與直飛篩選的 Trip.com 台灣站比價連結。"""
+    nonstop = "on" if direct_only else "off"
+    return (
+        f"https://tw.trip.com/flights/showfarefirst"
+        f"?dcity={origin.lower()}&acity={dest.lower()}"
+        f"&ddate={depart_date.isoformat()}&rdate={return_date.isoformat()}"
+        f"&triptype=rt&class=y&quantity={adults}&nonstoponly={nonstop}&curr={currency.upper()}"
+    )
+
+
 @dataclass(frozen=True)
 class FlightOffer:
     origin: str
@@ -40,6 +80,27 @@ class FlightOffer:
     stops: int
     is_best: bool            # 是否為 Google Flights「最佳航班」
     booking_url: str
+
+    @property
+    def skyscanner_url(self) -> str:
+        return build_skyscanner_url(
+            self.origin,
+            self.dest,
+            self.depart_date,
+            self.return_date,
+            direct_only=(self.stops == 0),
+        )
+
+    @property
+    def tripcom_url(self) -> str:
+        return build_tripcom_url(
+            self.origin,
+            self.dest,
+            self.depart_date,
+            self.return_date,
+            direct_only=(self.stops == 0),
+            currency=self.currency,
+        )
 
 
 def _parse_time_tuple(value: list[int | None] | None) -> str:

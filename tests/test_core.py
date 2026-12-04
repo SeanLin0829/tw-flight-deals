@@ -481,6 +481,8 @@ def test_email_top_deals_pto_cap_daily_digest_and_report_features(tmp_path: Path
     assert "本日必搶精選 Top 2" in html_mail
     assert "reports/latest.html" in html_mail
     assert "請假 ≤ 3 天" in html_mail
+    assert "skyscanner.com.tw/transport/flights/" in html_mail
+    assert "tw.trip.com/flights/showfarefirst" in html_mail
 
     # 測試無新神票時的簡短日報
     floors = select_city_floors_for_digest(res.evaluated_offers, max_pto_days=3)
@@ -488,8 +490,10 @@ def test_email_top_deals_pto_cap_daily_digest_and_report_features(tmp_path: Path
     digest_html = render_daily_digest_email_html(floors, baggage_fee=2200, max_pto_days=3, history_days=1, total_snapshots=10)
     assert "今日票價日報｜暫無新破盤神票" in digest_html
     assert "沖繩" in digest_html and "東京" in digest_html
+    assert "skyscanner.com.tw/transport/flights/" in digest_html
+    assert "tw.trip.com/flights/showfarefirst" in digest_html
 
-    # 驗證 Dusk 互動報表關鍵元件仍完整存在
+    # 驗證 Dusk 互動報表關鍵元件與比價連結皆完整存在
     html_path, _ = generate_reports(
         res,
         reports_dir=tmp_path / "reports",
@@ -505,6 +509,10 @@ def test_email_top_deals_pto_cap_daily_digest_and_report_features(tmp_path: Path
     assert "btn-group-dates" in content
     assert "hero-grid" in content
     assert "私人歷史庫已累積" in content
+    assert "skyscanner_url" in content
+    assert "tripcom_url" in content
+    assert "skyscanner.com.tw/transport/flights/" in content
+    assert "tw.trip.com/flights/showfarefirst" in content
 
     # 驗證多位收件人解析與 MIME 附件組裝（mixed + alternative + base64 HTML 報表附件）
     assert parse_recipients("a@example.com, b@example.com; c@example.com, a@example.com") == [

@@ -314,6 +314,28 @@ svg { display: block; }
   font-size: var(--text-xs);
   color: var(--color-ink-2);
 }
+.gr-actions {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: var(--space-2xs);
+}
+.gr-compare {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: var(--space-xs);
+  flex-wrap: nowrap;
+}
+.gr-sub-link {
+  font-size: var(--text-xs);
+  color: var(--color-ink-2);
+  text-decoration: none;
+  white-space: nowrap;
+  transition: color var(--dur-micro) ease;
+}
+.gr-sub-link:hover { color: var(--color-accent-2); text-decoration: underline; }
+.gr-sub-link:active { transform: translateY(1px); }
 
 /* Single Filled Primary Button Recipe (Periwinkle) */
 .btn-primary {
@@ -522,11 +544,11 @@ svg { display: block; }
   color: var(--color-well-muted);
 }
 
-.table-scroll { width: 100%; overflow-x: auto; }
+.table-scroll { width: 100%; overflow-x: visible; }
 .well-table { width: 100%; border-collapse: collapse; font-size: var(--text-sm); }
 .well-table th,
 .well-table td {
-  padding: var(--space-sm) var(--space-sm);
+  padding: var(--space-sm) var(--space-xs);
   text-align: left;
   vertical-align: middle;
 }
@@ -633,14 +655,39 @@ th button.sort-btn:active { transform: translateY(1px); }
 
 .w-link {
   display: inline-block;
-  padding: var(--space-xs) var(--space-sm);
+  padding: var(--space-2xs) 0;
   color: var(--color-well-link);
   font-size: var(--text-xs);
   font-weight: 700;
   text-decoration: none;
+  white-space: nowrap;
 }
 .w-link:hover { text-decoration: underline; }
 .w-link:active { transform: translateY(1px); }
+
+.action-stack {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: var(--space-2xs);
+}
+.compare-links {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: var(--space-sm);
+  flex-wrap: nowrap;
+}
+.w-sub-link {
+  font-size: var(--text-xs);
+  font-weight: 500;
+  color: var(--color-well-muted);
+  text-decoration: none;
+  white-space: nowrap;
+  transition: color var(--dur-micro) ease;
+}
+.w-sub-link:hover { color: var(--color-well-ink); text-decoration: underline; }
+.w-sub-link:active { transform: translateY(1px); }
 
 /* Chart inside Disclosure */
 .chart-stage { position: relative; width: 100%; overflow-x: auto; margin-top: var(--space-sm); }
@@ -701,6 +748,7 @@ details.threshold-drawer summary {
   font-weight: 600;
   color: var(--color-well-muted);
 }
+details.threshold-drawer .table-scroll { overflow-x: auto; }
 
 .credits {
   margin-top: var(--space-lg);
@@ -714,11 +762,48 @@ details.threshold-drawer summary {
   .city-strip { grid-template-columns: repeat(4, minmax(0, 1fr)); }
   .more-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 }
+@media (max-width: 52rem) {
+  .offers-table thead { display: none; }
+  .offers-table tbody { display: flex; flex-direction: column; gap: var(--space-xs); }
+  .offers-table tbody tr {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto;
+    gap: var(--space-xs) var(--space-sm);
+    padding: var(--space-sm);
+    border: 1px solid var(--color-well-rule);
+    border-radius: var(--radius-inner);
+    background: var(--color-well-card);
+  }
+  .offers-table tbody tr.child-row { margin-left: var(--space-md); }
+  .offers-table tbody tr td { padding: 0; border-bottom: 0; }
+  .offers-table tbody tr.child-row td:first-child { padding-left: 0; }
+  .offers-table tbody tr td.col-route { grid-column: 1 / 2; }
+  .offers-table tbody tr td.col-price { grid-column: 2 / 3; grid-row: 1 / 2; }
+  .offers-table tbody tr td.col-airline { grid-column: 1 / 2; }
+  .offers-table tbody tr td.col-dates { grid-column: 1 / 2; }
+  .offers-table tbody tr td.col-pto { grid-column: 1 / 2; }
+  .offers-table tbody tr td.col-actions {
+    grid-column: 1 / -1;
+    padding-top: var(--space-xs);
+    border-top: 1px solid var(--color-well-rule);
+  }
+  .offers-table tbody tr td.col-actions .action-stack {
+    flex-direction: row;
+    align-items: center;
+    justify-content: space-between;
+  }
+}
 @media (max-width: 40rem) {
   :root { --gutter: 16px; }
   .city-strip { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .more-grid { grid-template-columns: 1fr; }
   .glass-row { grid-template-columns: minmax(0, 1fr) auto; }
+  .glass-row .gr-actions {
+    grid-column: 1 / -1;
+    flex-direction: row;
+    align-items: center;
+    justify-content: space-between;
+  }
   .bone-well { padding: var(--space-md); }
 }
 @media (prefers-reduced-motion: reduce) {
@@ -883,16 +968,15 @@ details.threshold-drawer summary {
       </div>
 
       <div class="table-scroll">
-        <table class="well-table">
+        <table class="well-table offers-table">
           <thead>
             <tr>
               <th>航線</th>
-              <th>航空</th>
+              <th>航空與起飛</th>
               <th><button class="sort-btn" data-sort="depart_date" type="button">去回日期 <span class="sort-ind"></span></button></th>
               <th><button class="sort-btn" data-sort="pto_days" type="button">請假 <span class="sort-ind"></span></button></th>
-              <th>起飛</th>
               <th class="num-col"><button class="sort-btn" data-sort="price" type="button">實付價 <span class="sort-ind">↑</span></button></th>
-              <th class="num-col"></th>
+              <th class="num-col">訂票與比價</th>
             </tr>
           </thead>
           <tbody id="offers-tbody"></tbody>
@@ -1074,7 +1158,13 @@ details.threshold-drawer summary {
               <div class="gr-price">${fmtDollar(ev.price)}</div>
               ${ev.saveAmt > 0 ? `<div class="gr-save">${ev.foldLabel} 省 ${fmtDollar(ev.saveAmt)}</div>` : ""}
             </div>
-            <a class="${btnCls}" href="${esc(o.booking_url)}" target="_blank" rel="noopener">訂票</a>
+            <div class="gr-actions">
+              <a class="${btnCls}" href="${esc(o.booking_url)}" target="_blank" rel="noopener">Google 訂票</a>
+              <div class="gr-compare">
+                <a class="gr-sub-link" href="${esc(o.skyscanner_url)}" target="_blank" rel="noopener">Skyscanner</a>
+                <a class="gr-sub-link" href="${esc(o.tripcom_url)}" target="_blank" rel="noopener">Trip.com</a>
+              </div>
+            </div>
           </article>
         `;
       }).join("");
@@ -1353,7 +1443,7 @@ details.threshold-drawer summary {
 
         return `
           <tr class="${isChild ? "child-row" : ""}">
-            <td class="nowrap">
+            <td class="nowrap col-route">
               <div class="route-wrap">
                 <button class="star-btn" type="button" data-star="${esc(o.deal_key)}" aria-pressed="${isStarred}" aria-label="收藏 ${esc(o.dest_city_name)} ${esc(o.airline_name)}">${starSvg()}</button>
                 <div>
@@ -1362,26 +1452,31 @@ details.threshold-drawer summary {
                 </div>
               </div>
             </td>
-            <td class="nowrap">
+            <td class="nowrap col-airline">
               <div class="cell-main">${esc(o.airline_name)}</div>
-              <div class="cell-sub">${o.carrier_type === "lcc" ? "廉航" : "傳航"}</div>
+              <div class="cell-sub">${o.carrier_type === "lcc" ? "廉航" : "傳航"} ${esc(o.depart_time)}${timeMark}</div>
             </td>
-            <td class="nowrap">
+            <td class="nowrap col-dates">
               <div>${shortDate(o.depart_date)} ${shortDate(o.return_date)}</div>
               ${expandBtn}
             </td>
-            <td class="nowrap">
+            <td class="nowrap col-pto">
               <div class="cell-main">請 ${o.pto_days} 休 ${o.total_days}</div>
               <div class="cell-sub">${esc(holShort)}${destHol}</div>
             </td>
-            <td class="nowrap">
-              <div>${esc(o.depart_time)}${timeMark}</div>
-            </td>
-            <td class="num-col">
+            <td class="num-col col-price">
               <div class="price-fig">${fmtDollar(ev.price)}</div>
               ${saveSub}
             </td>
-            <td class="num-col"><a class="w-link" href="${esc(o.booking_url)}" target="_blank" rel="noopener">訂票</a></td>
+            <td class="num-col col-actions">
+              <div class="action-stack">
+                <a class="w-link" href="${esc(o.booking_url)}" target="_blank" rel="noopener">Google 訂票</a>
+                <div class="compare-links">
+                  <a class="w-sub-link" href="${esc(o.skyscanner_url)}" target="_blank" rel="noopener">Skyscanner</a>
+                  <a class="w-sub-link" href="${esc(o.tripcom_url)}" target="_blank" rel="noopener">Trip.com</a>
+                </div>
+              </div>
+            </td>
           </tr>
         `;
       }
@@ -1671,6 +1766,8 @@ def generate_reports(
                 "single_day_drop_twd": item.single_day_drop_twd,
                 "dest_holidays": item.calendar_info.dest_holidays,
                 "booking_url": item.offer.booking_url,
+                "skyscanner_url": item.offer.skyscanner_url,
+                "tripcom_url": item.offer.tripcom_url,
             }
         )
 

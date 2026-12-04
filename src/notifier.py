@@ -143,6 +143,8 @@ def _build_card_vm(item: EvaluatedOffer, idx: int, baggage_fee: int) -> dict:
         "savings_vs_threshold": item.savings_vs_threshold,
         "notify_reason": item.notify_reason,
         "booking_url": item.offer.booking_url,
+        "skyscanner_url": item.offer.skyscanner_url,
+        "tripcom_url": item.offer.tripcom_url,
         "badges": [(t, _badge_style(t)) for t in tags[:3]],
     }
 
@@ -229,8 +231,12 @@ _DUSK_DEAL_EMAIL_TEMPLATE = Template(
               {% endif %}
               <div style="margin-top:10px;">
                 <a href="{{ c.booking_url }}" style="display:inline-block;background:{% if c.is_primary %}#C26D3A{% else %}#1B1D24{% endif %};color:#FDFCFA;text-decoration:none;padding:7px 14px;border-radius:7px;font-size:12px;font-weight:bold;">
-                  前往訂票 →
+                  Google 訂票
                 </a>
+              </div>
+              <div style="margin-top:6px;font-size:11px;color:#78716C;">
+                <a href="{{ c.skyscanner_url }}" style="color:#57534E;text-decoration:underline;margin-right:8px;">Skyscanner</a>
+                <a href="{{ c.tripcom_url }}" style="color:#57534E;text-decoration:underline;">Trip.com</a>
               </div>
             </td>
           </tr>
@@ -313,6 +319,10 @@ _DUSK_DAILY_DIGEST_TEMPLATE = Template(
                 <a href="{{ r.booking_url }}" style="color:#1B1D24;font-weight:800;text-decoration:none;font-size:14px;">
                   TWD {{ "{:,}".format(r.effective_price) }}
                 </a>
+                <div style="margin-top:3px;font-size:11px;">
+                  <a href="{{ r.skyscanner_url }}" style="color:#78716C;text-decoration:underline;margin-right:6px;">Skyscanner</a>
+                  <a href="{{ r.tripcom_url }}" style="color:#78716C;text-decoration:underline;">Trip.com</a>
+                </div>
               </td>
             </tr>
             {% endfor %}
