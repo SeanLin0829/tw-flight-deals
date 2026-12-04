@@ -590,7 +590,7 @@ svg { display: block; }
   color: var(--color-well-muted);
 }
 
-.table-scroll { width: 100%; overflow-x: visible; }
+.table-scroll { width: 100%; overflow-x: auto; -webkit-overflow-scrolling: touch; }
 .well-table { width: 100%; border-collapse: collapse; font-size: var(--text-sm); }
 .well-table th,
 .well-table td {
@@ -626,9 +626,12 @@ th button.sort-btn:hover { color: var(--color-well-ink); }
 th button.sort-btn:active { transform: translateY(1px); }
 
 .nowrap { white-space: nowrap; }
-.num-col { text-align: right; white-space: nowrap; }
+.well-table th.num-col,
+.well-table td.num-col { text-align: right; white-space: nowrap; }
 
-.route-wrap { display: flex; align-items: center; gap: var(--space-xs); }
+.route-wrap { display: flex; align-items: flex-start; gap: var(--space-xs); min-width: 0; }
+.route-info { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 6px; min-width: 0; flex: 1; }
+.route-title { display: inline-flex; align-items: baseline; gap: 4px; white-space: nowrap; }
 .star-btn {
   width: 28px;
   height: 28px;
@@ -656,7 +659,8 @@ th button.sort-btn:active { transform: translateY(1px); }
   color: var(--color-accent-2);
   font-size: var(--text-xs);
   font-weight: 700;
-  margin-left: var(--space-xs);
+  white-space: nowrap;
+  max-width: 100%;
 }
 .w-mark-outline {
   display: inline-block;
@@ -666,7 +670,8 @@ th button.sort-btn:active { transform: translateY(1px); }
   color: var(--color-well-ink);
   font-size: var(--text-xs);
   font-weight: 600;
-  margin-left: var(--space-xs);
+  white-space: nowrap;
+  max-width: 100%;
 }
 
 .price-fig {
@@ -842,13 +847,14 @@ details.threshold-drawer .table-scroll { overflow-x: auto; }
     background: var(--color-well-card);
   }
   .offers-table tbody tr.child-row { margin-left: var(--space-md); }
-  .offers-table tbody tr td { padding: 0; border-bottom: 0; }
+  .offers-table tbody tr td { padding: 0; border-bottom: 0; white-space: normal; min-width: 0; }
   .offers-table tbody tr.child-row td:first-child { padding-left: 0; }
-  .offers-table tbody tr td.col-route { grid-column: 1 / 2; }
-  .offers-table tbody tr td.col-price { grid-column: 2 / 3; grid-row: 1 / 2; }
-  .offers-table tbody tr td.col-airline { grid-column: 1 / 2; }
-  .offers-table tbody tr td.col-dates { grid-column: 1 / 2; }
-  .offers-table tbody tr td.col-pto { grid-column: 1 / 2; }
+  .offers-table tbody tr td.col-route { grid-column: 1 / 2; grid-row: 1 / 2; min-width: 0; }
+  .offers-table tbody tr td.col-price { grid-column: 2 / 3; grid-row: 1 / 3; align-self: start; text-align: right; white-space: nowrap; padding-left: var(--space-xs); }
+  .offers-table tbody tr td.col-price .cell-sub { white-space: normal; max-width: 135px; margin-left: auto; line-height: 1.35; }
+  .offers-table tbody tr td.col-airline { grid-column: 1 / 2; min-width: 0; }
+  .offers-table tbody tr td.col-dates { grid-column: 1 / -1; }
+  .offers-table tbody tr td.col-pto { grid-column: 1 / -1; }
   .offers-table tbody tr td.col-actions {
     grid-column: 1 / -1;
     padding-top: var(--space-xs);
@@ -1635,25 +1641,25 @@ details.threshold-drawer .table-scroll { overflow-x: auto; }
 
         return `
           <tr class="${isChild ? "child-row" : ""}">
-            <td class="nowrap col-route">
+            <td class="col-route">
               <div class="route-wrap">
                 <button class="star-btn" type="button" data-star="${esc(o.deal_key)}" aria-pressed="${isStarred}" aria-label="收藏 ${esc(o.dest_city_name)} ${esc(o.airline_name)}">${starSvg()}</button>
-                <div>
-                  <span class="cell-main">${esc(o.origin)} → ${esc(o.dest)}</span>
-                  <span class="cell-sub" style="margin-left:var(--space-2xs);">${esc(o.dest_city_name)}</span>${flag}
+                <div class="route-info">
+                  <span class="route-title"><span class="cell-main">${esc(o.origin)} → ${esc(o.dest)}</span><span class="cell-sub">${esc(o.dest_city_name)}</span></span>
+                  ${flag}
                 </div>
               </div>
             </td>
-            <td class="nowrap col-airline">
+            <td class="col-airline">
               <div class="cell-main">${esc(o.airline_name)}</div>
-              <div class="cell-sub">${ctypeZh} 去程 ${esc(o.depart_time)}${arrPart}${durPart}${timeMark}</div>
+              <div class="cell-sub">${ctypeZh} ${esc(o.depart_time)}${arrPart}${durPart}${timeMark}</div>
             </td>
             <td class="nowrap col-dates">
               <div>${shortDate(o.depart_date)} ${shortDate(o.return_date)}</div>
               ${expandBtn}
             </td>
-            <td class="nowrap col-pto">
-              <div class="cell-main">請 ${o.pto_days} 休 ${o.total_days}</div>
+            <td class="col-pto">
+              <div class="cell-main nowrap">請 ${o.pto_days} 休 ${o.total_days}</div>
               <div class="cell-sub">${esc(holShort)}${destHol}</div>
             </td>
             <td class="num-col col-price">

@@ -27,11 +27,11 @@ general:
   redeye_end_hour: 6
 
 scanner:
-  # 並行查詢數（雲端 GitHub Actions 建議 2，兼顧速度與防限流）
-  concurrency: 2
-  # 全域節流延遲區間（秒）
-  delay_min_seconds: 1.0
-  delay_max_seconds: 2.2
+  # 並行查詢數（搭配全域節流與熔斷保護，兼顧速度與防限流）
+  concurrency: 3
+  # 全域節流延遲區間（秒，平均 ~0.7s/req ≈ 每秒 1.4 次，468 次查詢約 5~6 分鐘完成）
+  delay_min_seconds: 0.45
+  delay_max_seconds: 0.95
   # 單次查詢重試次數（遇 429 / 5xx / 封鎖頁將自動指數退避重試）
   max_retries: 2
   # 單次 HTTP 請求逾時（秒）與熔斷保護
