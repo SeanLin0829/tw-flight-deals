@@ -1,22 +1,43 @@
-"""Google Flights 免費即時票價擷取引擎（含雙區塊解析、容錯、節流與訂票連結生成）。"""
+"""Google Flights 免費即時票價擷取引擎（含逾時控制、狀態分類、全域限流、熔斷器與雙時段保留）。"""
 
 from __future__ import annotations
 
 import json
 import logging
 import random
+import threading
 import time
 from dataclasses import dataclass
 from datetime import date
-from typing import Callable
+from typing import Any, Callable
 
 from fast_flights import FlightQuery, Passengers, create_query, fetch_flights_html
 from selectolax.lexbor import LexborHTMLParser
 
 from src.airline_catalog import AirlineInfo, classify_airline
+from src.clock import departure_slot_group, is_redeye_departure
 from src.config_loader import AppConfig
 
 logger = logging.getLogger(__name__)
+
+_GOOGLE_FLIGHTS_URL = "https://www.google.com/travel/flights"
+_PRIMP_CLIENT_CLS = fetch_flights_html.__globals__.get("Client")
+
+
+class FetchError(RuntimeError):
+    """抓取 Google Flights 時發生之基礎例外。"""
+
+
+class RateLimitError(FetchError):
+    """HTTP 429 速率限制例外。"""
+
+
+class TransientFetchError(FetchError):
+    """暫時性網路逾時或 5xx 例外。"""
+
+
+class BlockedPageError(FetchError):
+    """回傳頁面為 Consent 牆、Bot 驗證或缺少航班腳本之封鎖例外。"""
 
 
 def build_skyscanner_url(
@@ -71,15 +92,17 @@ class FlightOffer:
     airline_code: str
     airline_name: str
     airline_raw: str
-    carrier_type: str        # "fsc" | "lcc"
+    carrier_type: str        # "fsc" | "lcc" | "unknown"
     price: int
     currency: str
-    depart_time: str         # 去程起飛時間 HH:MM
-    arrival_time: str        # 去程抵達時間 HH:MM
+    depart_time: str         # 去程起飛時間 HH:MM（缺失為 --:--）
+    arrival_time: str        # 去程抵達時間 HH:MM（缺失為 --:--）
     duration_minutes: int    # 去程飛行時間（分鐘）
     stops: int
     is_best: bool            # 是否為 Google Flights「最佳航班」
     booking_url: str
+    included_baggage_kg: int = 0
+    baggage_multiplier: float | None = None
 
     @property
     def skyscanner_url(self) -> str:
@@ -103,10 +126,120 @@ class FlightOffer:
         )
 
 
+@dataclass(frozen=True)
+class FetchResult:
+    """單次查詢結構化結果，供編排層追蹤成功率、封鎖數與告警。"""
+
+    offers: list[FlightOffer]
+    status: str  # "ok" | "empty" | "blocked" | "error" | "circuit_open"
+    error_message: str = ""
+
+
+class GlobalRateLimiter:
+    """執行緒安全的全域節流器：確保多 worker 請求間隔受控，避免驚群撞牆。"""
+
+    def __init__(
+        self,
+        min_interval: float,
+        max_interval: float,
+        *,
+        sleep_fn: Callable[[float], None] = time.sleep,
+        monotonic_fn: Callable[[], float] = time.monotonic,
+    ) -> None:
+        self._min_interval = max(0.0, min_interval)
+        self._max_interval = max(self._min_interval, max_interval)
+        self._sleep = sleep_fn
+        self._monotonic = monotonic_fn
+        self._lock = threading.Lock()
+        self._next_allowed = 0.0
+
+    def wait(self) -> None:
+        with self._lock:
+            now = self._monotonic()
+            wait_sec = max(0.0, self._next_allowed - now)
+            interval = random.uniform(self._min_interval, self._max_interval)
+            self._next_allowed = max(now, self._next_allowed) + interval
+        if wait_sec > 0:
+            self._sleep(wait_sec)
+
+
+class CircuitBreaker:
+    """執行緒安全熔斷器：連續遭封鎖先觸發全域冷卻，達上限則熔斷剩餘查詢。"""
+
+    def __init__(
+        self,
+        *,
+        cooldown_after_blocks: int = 5,
+        trip_threshold: int = 15,
+        cooldown_min_seconds: float = 20.0,
+        cooldown_max_seconds: float = 35.0,
+        sleep_fn: Callable[[float], None] = time.sleep,
+    ) -> None:
+        self._cooldown_after = max(1, cooldown_after_blocks)
+        self._trip_threshold = max(self._cooldown_after + 1, trip_threshold)
+        self._cooldown_min = cooldown_min_seconds
+        self._cooldown_max = cooldown_max_seconds
+        self._sleep = sleep_fn
+        self._lock = threading.Lock()
+        self._consecutive_blocks = 0
+        self._total_blocks = 0
+        self._tripped = False
+
+    @property
+    def is_open(self) -> bool:
+        with self._lock:
+            return self._tripped
+
+    @property
+    def total_blocks(self) -> int:
+        with self._lock:
+            return self._total_blocks
+
+    def record_success(self) -> None:
+        with self._lock:
+            self._consecutive_blocks = 0
+
+    def record_block(self) -> bool:
+        """記錄一次封鎖/限流事件；若觸發冷卻會暫停等待，若已熔斷回傳 True。"""
+        pause_sec = 0.0
+        with self._lock:
+            self._consecutive_blocks += 1
+            self._total_blocks += 1
+            if self._consecutive_blocks >= self._trip_threshold:
+                if not self._tripped:
+                    logger.error(
+                        "連續遭遇 %d 次限流／封鎖，觸發熔斷器中止剩餘查詢！",
+                        self._consecutive_blocks,
+                    )
+                self._tripped = True
+                return True
+            if self._consecutive_blocks % self._cooldown_after == 0:
+                pause_sec = random.uniform(self._cooldown_min, self._cooldown_max)
+                logger.warning(
+                    "連續遭遇 %d 次封鎖／限流，自動全域冷卻 %.1f 秒...",
+                    self._consecutive_blocks,
+                    pause_sec,
+                )
+        if pause_sec > 0:
+            self._sleep(pause_sec)
+        return False
+
+
 def _parse_time_tuple(value: list[int | None] | None) -> str:
-    padded = [*(value or []), None, None]
-    hour = padded[0] or 0
-    minute = padded[1] or 0
+    """解析 [hour, minute] 時間 tuple；缺失或無效時回傳 '--:--'，絕不誤轉為 '00:00' 紅眼。"""
+    if not value or not isinstance(value, (list, tuple)):
+        return "--:--"
+    raw_hour = value[0] if len(value) >= 1 else None
+    if raw_hour is None:
+        return "--:--"
+    raw_min = value[1] if len(value) >= 2 and value[1] is not None else 0
+    try:
+        hour = int(raw_hour)
+        minute = int(raw_min)
+    except (TypeError, ValueError):
+        return "--:--"
+    if not (0 <= hour <= 23 and 0 <= minute <= 59):
+        return "--:--"
     return f"{hour:02d}:{minute:02d}"
 
 
@@ -127,6 +260,36 @@ def _extract_price(item: list) -> int | None:
     return None
 
 
+def _extract_ds1_payload(raw_text: str) -> list[Any] | None:
+    """以 JSONDecoder.raw_decode 穩健擷取 AF_initDataCallback 內的 data JSON 陣列。"""
+    marker_idx = raw_text.find("data:")
+    if marker_idx == -1:
+        return None
+    after_data = raw_text[marker_idx + len("data:") :].lstrip()
+    if not after_data or after_data.startswith("errorHasStatus"):
+        return None
+    decoder = json.JSONDecoder()
+    payload, end_pos = decoder.raw_decode(after_data)
+    tail = after_data[end_pos:]
+    if "errorHasStatus: true" in tail or "errorHasStatus:true" in tail:
+        return None
+    return payload if isinstance(payload, list) else None
+
+
+def _looks_like_blocked_html(html: str) -> bool:
+    lower = html.lower()
+    return any(
+        sig in lower
+        for sig in (
+            "consent.google.com",
+            "unusual traffic from your computer network",
+            "google.com/sorry",
+            "before you continue to google",
+            "recaptcha",
+        )
+    )
+
+
 def parse_google_flights_html(
     html: str,
     *,
@@ -140,26 +303,38 @@ def parse_google_flights_html(
     currency: str,
     booking_url: str,
     max_stops: int | None = 0,
+    exclude_redeye: bool = False,
+    redeye_start_hour: int = 0,
+    redeye_end_hour: int = 6,
+    raise_on_blocked: bool = False,
 ) -> list[FlightOffer]:
-    """解析 Google Flights HTML，同時抓取「最佳航班 (payload[2])」與「其他航班 (payload[3])」。"""
+    """解析 Google Flights HTML，抓取最佳與其他航班，支援去重前濾除紅眼與雙時段保留。"""
+    if not html or not html.strip():
+        if raise_on_blocked:
+            raise BlockedPageError(f"回傳空 HTML ({origin}->{dest} {depart_date})")
+        return []
+
     parser = LexborHTMLParser(html)
     script = parser.css_first(r"script.ds\:1")
     if script is None:
-        logger.warning("Google Flights 回傳頁面中找不到航班資料腳本 (%s->%s %s)", origin, dest, depart_date)
+        reason = "Consent/Bot 驗證頁" if _looks_like_blocked_html(html) else "找不到航班資料腳本 script.ds:1"
+        if raise_on_blocked:
+            raise BlockedPageError(f"{reason} ({origin}->{dest} {depart_date})")
+        logger.warning("Google Flights 回傳頁面異常：%s (%s->%s %s)", reason, origin, dest, depart_date)
         return []
 
     raw_text = script.text()
-    if "data:" not in raw_text:
-        return []
-
-    data_str = raw_text.split("data:", 1)[1].rsplit(",", 1)[0]
-    if data_str.endswith("errorHasStatus: true"):
-        return []
-
     try:
-        payload = json.loads(data_str)
+        payload = _extract_ds1_payload(raw_text)
     except json.JSONDecodeError as exc:
+        if raise_on_blocked:
+            raise BlockedPageError(f"解析 Google Flights JSON 失敗 ({origin}->{dest}): {exc}") from exc
         logger.warning("解析 Google Flights JSON 失敗 (%s->%s): %s", origin, dest, exc)
+        return []
+
+    if payload is None:
+        if raise_on_blocked:
+            raise BlockedPageError(f"script.ds:1 內容無效或含 errorHasStatus ({origin}->{dest} {depart_date})")
         return []
 
     sections: list[tuple[bool, list]] = []
@@ -196,8 +371,8 @@ def parse_google_flights_html(
             try:
                 seg_origin = str(first_seg[3] or origin).upper()
                 seg_dest = str(last_seg[6] or dest).upper()
-                dep_time = _parse_time_tuple(first_seg[8])
-                arr_time = _parse_time_tuple(last_seg[10])
+                dep_time = _parse_time_tuple(first_seg[8] if len(first_seg) > 8 else None)
+                arr_time = _parse_time_tuple(last_seg[10] if len(last_seg) > 10 else None)
                 duration_min = sum(int(s[11] or 0) for s in segments if isinstance(s, list) and len(s) > 11)
             except (IndexError, TypeError, ValueError):
                 seg_origin = origin
@@ -205,6 +380,10 @@ def parse_google_flights_html(
                 dep_time = "--:--"
                 arr_time = "--:--"
                 duration_min = 0
+
+            # 去重前即排除紅眼班機，避免紅眼搶佔該航司最低價位置導致日間好班次被丟棄
+            if exclude_redeye and is_redeye_departure(dep_time, redeye_start_hour, redeye_end_hour):
+                continue
 
             raw_airline_str = ", ".join(str(a) for a in raw_airlines if a)
             airline_info: AirlineInfo = classify_airline(raw_airline_str)
@@ -230,29 +409,98 @@ def parse_google_flights_html(
                     stops=stops,
                     is_best=is_best,
                     booking_url=booking_url,
+                    included_baggage_kg=airline_info.included_baggage_kg,
+                    baggage_multiplier=airline_info.baggage_multiplier,
                 )
             )
 
-    # 同一組「航線+日期+航空公司」只保留最便宜的班次（同時保留最佳航班優先）
-    best_by_airline: dict[tuple[str, str, str], FlightOffer] = {}
+    # 同一組「航線+航空公司+時段群組（日間黃金班 vs 晚班）」各保留最便宜 1 班，
+    # 避免晚去班機只便宜幾百元就吞掉同航司的早去黃金班次
+    best_by_slot: dict[tuple[str, str, str, str], FlightOffer] = {}
     for offer in offers:
-        key = (offer.origin, offer.dest, offer.airline_name)
-        prev = best_by_airline.get(key)
+        slot_grp = departure_slot_group(offer.depart_time)
+        key = (offer.origin, offer.dest, offer.airline_name, slot_grp)
+        prev = best_by_slot.get(key)
         if prev is None or offer.price < prev.price or (offer.price == prev.price and offer.is_best and not prev.is_best):
-            best_by_airline[key] = offer
+            best_by_slot[key] = offer
 
-    return sorted(best_by_airline.values(), key=lambda x: x.price)
+    return sorted(best_by_slot.values(), key=lambda x: x.price)
 
 
 class GoogleFlightsFetcher:
-    """具備隨機延遲與重試機制的 Google Flights 免費抓取器。"""
+    """具備逾時控制、狀態分類、全域節流、指數退避與熔斷器的 Google Flights 抓取器。"""
 
-    def __init__(self, config: AppConfig, sleep_fn: Callable[[float], None] = time.sleep) -> None:
+    def __init__(
+        self,
+        config: AppConfig,
+        *,
+        sleep_fn: Callable[[float], None] = time.sleep,
+        rate_limiter: GlobalRateLimiter | None = None,
+        circuit_breaker: CircuitBreaker | None = None,
+        fetch_html_fn: Callable[[Any], str] | None = None,
+    ) -> None:
         self.config = config
         self._sleep = sleep_fn
-        self._request_count = 0
+        self._rate_limiter = rate_limiter or GlobalRateLimiter(
+            config.scanner.delay_min_seconds,
+            config.scanner.delay_max_seconds,
+            sleep_fn=sleep_fn,
+        )
+        self._circuit_breaker = circuit_breaker or CircuitBreaker(
+            cooldown_after_blocks=config.scanner.cooldown_after_blocks,
+            trip_threshold=config.scanner.circuit_breaker_threshold,
+            sleep_fn=sleep_fn,
+        )
+        self._custom_fetch_html = fetch_html_fn
+        self._thread_local = threading.local()
 
-    def fetch_route(
+    @property
+    def circuit_breaker(self) -> CircuitBreaker:
+        return self._circuit_breaker
+
+    def _get_thread_client(self) -> Any:
+        client = getattr(self._thread_local, "client", None)
+        if client is None and _PRIMP_CLIENT_CLS is not None:
+            client = _PRIMP_CLIENT_CLS(
+                impersonate="chrome_145",
+                impersonate_os="macos",
+                referer=True,
+                cookie_store=True,
+                timeout=self.config.scanner.request_timeout_seconds,
+            )
+            self._thread_local.client = client
+        return client
+
+    def _reset_thread_client(self) -> None:
+        if hasattr(self._thread_local, "client"):
+            delattr(self._thread_local, "client")
+
+    def _default_fetch_html(self, query: Any) -> str:
+        client = self._get_thread_client()
+        if client is None:
+            return fetch_flights_html(query)
+
+        params = query.params() if hasattr(query, "params") else {"q": str(query)}
+        try:
+            res = client.get(_GOOGLE_FLIGHTS_URL, params=params)
+        except Exception as exc:  # noqa: BLE001
+            self._reset_thread_client()
+            raise TransientFetchError(f"HTTP 請求逾時或連線錯誤：{exc}") from exc
+
+        status_code = getattr(res, "status_code", 200)
+        if status_code == 429:
+            self._reset_thread_client()
+            raise RateLimitError("HTTP 429 Too Many Requests")
+        if status_code == 403:
+            self._reset_thread_client()
+            raise BlockedPageError("HTTP 403 Forbidden")
+        if status_code >= 500:
+            raise TransientFetchError(f"HTTP {status_code} 伺服器錯誤")
+        if status_code >= 400:
+            raise BlockedPageError(f"HTTP {status_code} 異常回應")
+        return res.text
+
+    def fetch_route_result(
         self,
         *,
         origin: str,
@@ -262,15 +510,10 @@ class GoogleFlightsFetcher:
         dest_country: str,
         depart_date: date,
         return_date: date,
-    ) -> list[FlightOffer]:
-        """查詢單一航線與單一去回日期的所有直飛（或指定轉機上限）航空最低價。"""
-        if self._request_count > 0:
-            delay = random.uniform(
-                self.config.scanner.delay_min_seconds,
-                self.config.scanner.delay_max_seconds,
-            )
-            self._sleep(delay)
-        self._request_count += 1
+    ) -> FetchResult:
+        """查詢單一航線與日期，回傳含狀態碼與錯誤細節的結構化 FetchResult。"""
+        if self._circuit_breaker.is_open:
+            return FetchResult(offers=[], status="circuit_open", error_message="熔斷器已開啟，略過查詢")
 
         max_stops = self.config.general.max_stops
         q = create_query(
@@ -296,12 +539,20 @@ class GoogleFlightsFetcher:
             max_stops=max_stops,
         )
         booking_url = q.url()
+        fetch_fn = self._custom_fetch_html or self._default_fetch_html
 
         last_err: Exception | None = None
-        for attempt in range(self.config.scanner.max_retries + 1):
+        last_blocked = False
+        max_attempts = self.config.scanner.max_retries + 1
+
+        for attempt in range(max_attempts):
+            if self._circuit_breaker.is_open:
+                return FetchResult(offers=[], status="circuit_open", error_message="熔斷器已開啟，略過查詢")
+
+            self._rate_limiter.wait()
             try:
-                html = fetch_flights_html(q)
-                return parse_google_flights_html(
+                html = fetch_fn(q)
+                offers = parse_google_flights_html(
                     html,
                     origin=origin,
                     dest=dest,
@@ -313,9 +564,31 @@ class GoogleFlightsFetcher:
                     currency=self.config.general.currency,
                     booking_url=booking_url,
                     max_stops=max_stops,
+                    exclude_redeye=self.config.general.exclude_redeye,
+                    redeye_start_hour=self.config.general.redeye_start_hour,
+                    redeye_end_hour=self.config.general.redeye_end_hour,
+                    raise_on_blocked=True,
                 )
+                self._circuit_breaker.record_success()
+                return FetchResult(offers=offers, status="ok" if offers else "empty")
+            except (RateLimitError, BlockedPageError) as exc:
+                last_err = exc
+                last_blocked = True
+                logger.warning(
+                    "查詢遭封鎖／限流 (%s->%s %s~%s) 第 %d/%d 次：%s",
+                    origin,
+                    dest,
+                    depart_date,
+                    return_date,
+                    attempt + 1,
+                    max_attempts,
+                    exc,
+                )
+                if self._circuit_breaker.record_block():
+                    return FetchResult(offers=[], status="circuit_open", error_message=str(exc))
             except Exception as exc:  # noqa: BLE001
                 last_err = exc
+                last_blocked = False
                 logger.warning(
                     "查詢失敗 (%s->%s %s~%s) 第 %d/%d 次：%s",
                     origin,
@@ -323,11 +596,14 @@ class GoogleFlightsFetcher:
                     depart_date,
                     return_date,
                     attempt + 1,
-                    self.config.scanner.max_retries + 1,
+                    max_attempts,
                     exc,
                 )
-                if attempt < self.config.scanner.max_retries:
-                    self._sleep(2.5 * (attempt + 1))
+
+            if attempt < max_attempts - 1:
+                # 指數退避 + Full Jitter，避免並發重試同步撞牆
+                backoff_cap = min(30.0, 2.5 * (2**attempt))
+                self._sleep(random.uniform(1.0, max(1.5, backoff_cap)))
 
         logger.error(
             "放棄查詢 (%s->%s %s~%s)，最後錯誤：%s",
@@ -337,4 +613,30 @@ class GoogleFlightsFetcher:
             return_date,
             last_err,
         )
-        return []
+        return FetchResult(
+            offers=[],
+            status="blocked" if last_blocked else "error",
+            error_message=str(last_err or ""),
+        )
+
+    def fetch_route(
+        self,
+        *,
+        origin: str,
+        dest: str,
+        dest_city_code: str,
+        dest_city_name: str,
+        dest_country: str,
+        depart_date: date,
+        return_date: date,
+    ) -> list[FlightOffer]:
+        """向下相容介面：僅回傳航班報價清單。"""
+        return self.fetch_route_result(
+            origin=origin,
+            dest=dest,
+            dest_city_code=dest_city_code,
+            dest_city_name=dest_city_name,
+            dest_country=dest_country,
+            depart_date=depart_date,
+            return_date=return_date,
+        ).offers

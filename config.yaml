@@ -1,6 +1,6 @@
 # ==============================================================================
 # 台北出發日韓便宜機票監控工具 - 主設定檔 (config.yaml)
-# 所有城市、停留天數、傳航/廉航價格門檻、假日設定皆可於此自由調整
+# 所有城市、停留天數、傳航/廉航價格門檻、假日與個人旅遊偏好皆可於此自由調整
 # ==============================================================================
 
 general:
@@ -8,8 +8,7 @@ general:
   # 查詢範圍：從「今天 + min_days_ahead」起到「今天 + max_days_ahead」（未來 3 個月）
   min_days_ahead: 7
   max_days_ahead: 90
-  # 預設停留天數清單（來回機票，例如 5 天代表 Day 1 出發、Day 5 回程，共 4 晚；可設多個如 [4, 5, 6]）
-  # 註：設多個天數會增加查詢次數，預設以 [5] 搭配連假自動調整天數 (4~6天) 兼顧速度與覆蓋率
+  # 全域預設停留天數（各城市下方可用 scan_combos 覆寫）
   trip_durations: [5]
   holiday_trip_durations: [4, 5, 6]
   # 是否僅限直飛（0 = 僅直飛，1 = 最多轉機 1 次，null = 不限）
@@ -18,38 +17,42 @@ general:
   adults: 1
   seat: "economy"
   # 出發機場：松山 (TSA)、桃園 (TPE)
-  # 註：不同目的地直飛機場組合不同，各城市下方可指定對應出發機場以減少無效查詢
   origins: ["TPE", "TSA"]
-  # 報表中「廉航加計來回 20kg 托運行李」試算預設金額（新台幣 TWD，可於網頁自由開關）
+  # 報表中「純廉航加計來回 20kg 托運行李」試算預設金額（新台幣 TWD；真航空/Air Premia 已自動豁免）
   lcc_baggage_estimate_twd: 2200
+  # 個人旅遊硬性條件：最多可接受請假 3 天、完全排除紅眼班機（00:00-05:59 起飛）
+  max_pto_days: 3
+  exclude_redeye: true
+  redeye_start_hour: 0
+  redeye_end_hour: 6
 
 scanner:
-  # 並行查詢數（建議 2~3，兼顧速度與防限流）
-  concurrency: 3
-  # 每個查詢之間的隨機延遲秒數（避免高頻請求被 Google Flights 限流）
+  # 並行查詢數（雲端 GitHub Actions 建議 2，兼顧速度與防限流）
+  concurrency: 2
+  # 全域節流延遲區間（秒）
   delay_min_seconds: 1.0
   delay_max_seconds: 2.2
-  # 單次查詢重試次數
+  # 單次查詢重試次數（遇 429 / 5xx / 封鎖頁將自動指數退避重試）
   max_retries: 2
-  # 查詢策略：專注上班族請假 ≤ 3 天的高勝率檔期（每週五出發跨週末 + 未來 90 天所有台灣國定連假）
-  # 若想加回純平日（週一去週五回，請假 5 天），可將 weekday_sample_days 改為 [0]
+  # 單次 HTTP 請求逾時（秒）與熔斷保護
+  request_timeout_seconds: 15.0
+  cooldown_after_blocks: 5
+  circuit_breaker_threshold: 15
+  # 全域預設取樣（當某城市未設定 scan_combos 時生效）
   weekday_sample_days: []      # 0=週一, 1=週二, 2=週三, 3=週四, 4=週五, 5=週六, 6=週日
-  weekend_sample_days: [4]     # 週五出發（跨六日，請假 ≤ 3 天）
+  weekend_sample_days: [4]
   include_holiday_combos: true
-  # 抓取模式：auto（優先 fast-flights，必要時自動回退至備援擷取）
-  fetch_mode: "auto"
 
-# 目的地清單與分級特價門檻（單位：新台幣 TWD，來回含稅）
-# 區分：
-#   lcc = 廉價航空（台灣虎航、樂桃、酷航、捷星、濟州、德威、真航空、易斯達、釜山航空、亞航等）
-#   fsc = 傳統航空（長榮、中華、星宇、日航、全日空、大韓、韓亞、國泰等）
-#   weekday = 平日 | weekend = 週末 | holiday = 台灣國定連假
+# 目的地清單、個人化掃描矩陣與分級特價門檻（單位：新台幣 TWD，來回含稅）
+# scan_combos 格式：[出發星期(0=週一..6=週日), 行程天數]（所有組合會自動濾除請假 > max_pto_days）
 destinations:
   - code: "OKA"
     name: "沖繩"
     country: "JP"
     airports: ["OKA"]
     origins: ["TPE"]
+    # 日本短線：週五去4天(請2)、週六去4天(請2錯峰)、週四去5天(請3避週五高價)
+    scan_combos: [[4, 4], [5, 4], [3, 5]]
     thresholds:
       lcc:
         weekday: 5000
@@ -70,6 +73,9 @@ destinations:
         dest: "ICN"
       - origin: "TSA"
         dest: "GMP"
+    # 韓國支援最短 3 天 2 夜快閃（請1）+ 4 天（請2）+ 週四錯峰 5 天（請3）
+    scan_combos: [[4, 3], [5, 3], [4, 4], [3, 5]]
+    holiday_trip_durations: [3, 4, 5]
     thresholds:
       lcc:
         weekday: 5500
@@ -85,6 +91,9 @@ destinations:
     country: "KR"
     airports: ["PUS"]
     origins: ["TPE"]
+    # 韓國支援最短 3 天 2 夜快閃（請1）+ 4 天（請2）+ 週四錯峰 5 天（請3）
+    scan_combos: [[4, 3], [5, 3], [4, 4], [3, 5]]
+    holiday_trip_durations: [3, 4, 5]
     thresholds:
       lcc:
         weekday: 5500
@@ -100,6 +109,8 @@ destinations:
     country: "JP"
     airports: ["FUK"]
     origins: ["TPE"]
+    # 日本短線：週五去4天(請2)、週六去4天(請2錯峰)、週四去5天(請3)
+    scan_combos: [[4, 4], [5, 4], [3, 5]]
     thresholds:
       lcc:
         weekday: 6500
@@ -115,6 +126,8 @@ destinations:
     country: "JP"
     airports: ["KIX"]
     origins: ["TPE"]
+    # 日本中線：週四去5天(請3錯峰)、週五去5天(請3)、週六去4天(請2)
+    scan_combos: [[3, 5], [4, 5], [5, 4]]
     thresholds:
       lcc:
         weekday: 7000
@@ -133,8 +146,11 @@ destinations:
     route_pairs:
       - origin: "TPE"
         dest: "NRT"
+      - origin: "TPE"
+        dest: "HND"
       - origin: "TSA"
         dest: "HND"
+    scan_combos: [[3, 5], [4, 5], [5, 4]]
     thresholds:
       lcc:
         weekday: 7500
@@ -150,6 +166,7 @@ destinations:
     country: "JP"
     airports: ["CTS"]
     origins: ["TPE"]
+    scan_combos: [[3, 5], [4, 5], [5, 4]]
     thresholds:
       lcc:
         weekday: 9000
@@ -160,11 +177,9 @@ destinations:
         weekend: 17000
         holiday: 20000
 
-# 假日與連假設定（除了自動載入台灣/日本/韓國國定假日外，可於此補充台灣彈性連假或補班日）
+# 假日與連假設定（註：2027 清明補假 2027-04-06 已由 holidays 套件正確涵蓋，勿重複加入 2027-04-02）
 holidays:
-  # 若某段行程涵蓋至少幾天連續放假日，視為「台灣連假 (holiday)」
   min_consecutive_holiday_days: 3
-  # 額外自訂台灣連假／補假（格式 YYYY-MM-DD: "名稱"）
   custom_tw_holidays:
     "2026-12-25": "行憲紀念日"
     "2027-01-01": "中華民國開國紀念日（元旦連假）"
@@ -175,45 +190,41 @@ holidays:
     "2027-02-09": "農曆春節補假"
     "2027-02-10": "農曆春節補假"
     "2027-03-01": "和平紀念日補假（228連假）"
-    "2027-04-02": "兒童節補假（清明連假）"
     "2027-04-05": "清明節"
     "2027-06-09": "端午節"
     "2027-09-15": "中秋節"
     "2027-10-10": "國慶日"
     "2027-10-11": "國慶日補假（雙十連假）"
-  # 補班日（週六但需上班，不計為假日）
   tw_makeup_workdays: []
 
 # 通知、去噪漏斗與私人歷史低價規則
 alerts:
-  # 近期異常低價：低於同航線近 30 天歷史均價超過此比例（0.20 = 便宜 20%）時加註亮點
   anomaly_drop_ratio: 0.20
-  # 是否把「近期異常低價（即使略高於絕對門檻）」也納入 Email 通知
   notify_on_anomaly: false
-  # 私人歷史資料庫設定：累積至少 N 個不重複掃描日後，自動啟用 90 天歷史新低／P5 百分位偵測
   history_min_days: 7
   history_window_days: 90
   history_percentile: 0.05
-  # 同班次單日跳水偵測（與前次掃描相比，跌幅 ≥ 15% 且至少降價 1,000 元）
   single_day_drop_ratio: 0.15
   single_day_drop_min_twd: 1000
-  # 去重冷卻設定：已寄出過的班次，除非「再降價 ≥ price_drop_renotify_twd」，否則不盲目重寄
   dedup_cooldown_hours: 72
   renotify_on_cooldown_expiry: false
   price_drop_renotify_twd: 500
-  # Email 請假上限與精簡封頂（30 秒掃完，每城最多 1 張代表卡）
   email_max_pto_days: 3
   email_max_total_deals: 5
   email_max_per_city: 1
-  # 當次掃描無新神票／無顯著再降價時，仍寄出一封簡短「各城市最新底價日報」
   send_daily_digest_if_no_deals: true
-  # 寄信時一併附上完整互動式 Dusk HTML 報表作為附件（下載後用瀏覽器開啟即可互動篩選）
-  attach_html_report: true
-  # Email 主旨前綴
+  # 已啟用 GitHub Pages 線上看板，預設關閉 HTML 附件讓信箱保持輕量
+  attach_html_report: false
+  # 線上看板網址（留空時會自動讀取 GitHub Actions 注入的 REPORT_WEB_URL）
+  report_web_url: ""
+  # 當查詢失敗率超過此比例時寄送系統異常告警信
+  failure_alert_rate_threshold: 0.50
   email_subject_prefix: "[機票快報]"
 
-# 輸出路徑
+# 輸出與保留策略
 paths:
   database: "data/flight_prices.db"
   reports_dir: "reports"
   logs_dir: "logs"
+  reports_keep_count: 14
+  db_retention_days: 120

@@ -1,13 +1,21 @@
-"""SQLite 私人歷史票價資料庫：記錄每日票價快照、計算 90 天歷史新低／P5 百分位與同班次跳水，並處理去重通知。"""
+"""SQLite 私人歷史票價資料庫：連線生命週期治理、版本化 Migration、每日去重統計與保留期限清理。"""
 
 from __future__ import annotations
 
+import logging
 import math
 import sqlite3
+from contextlib import contextmanager
 from dataclasses import dataclass
-from datetime import datetime, timedelta
+from datetime import date, datetime, timedelta
 from pathlib import Path
-from typing import Iterable
+from typing import Iterable, Iterator
+
+from src.clock import iso_taipei, now_taipei, parse_taipei_datetime, today_taipei
+
+logger = logging.getLogger(__name__)
+
+CURRENT_SCHEMA_VERSION = 2
 
 
 @dataclass(frozen=True)
@@ -27,6 +35,58 @@ class HistoryOverview:
     total_snapshots: int
 
 
+@dataclass(frozen=True)
+class PriceSnapshotRow:
+    scanned_at: str
+    scan_date: str
+    deal_key: str
+    origin: str
+    dest: str
+    dest_city_code: str
+    depart_date: str
+    return_date: str
+    airline_name: str
+    carrier_type: str
+    trip_category: str
+    price: int
+    currency: str
+    depart_time: str = "--:--"
+    arrival_time: str = "--:--"
+    duration_minutes: int = 0
+
+    def to_tuple(self) -> tuple:
+        return (
+            self.scanned_at,
+            self.scan_date,
+            self.deal_key,
+            self.origin,
+            self.dest,
+            self.dest_city_code,
+            self.depart_date,
+            self.return_date,
+            self.airline_name,
+            self.carrier_type,
+            self.trip_category,
+            int(self.price),
+            self.currency,
+            self.depart_time,
+            self.arrival_time,
+            int(self.duration_minutes),
+        )
+
+
+@dataclass(frozen=True)
+class NotifiedRecord:
+    deal_key: str
+    price: int
+    origin: str
+    dest: str
+    depart_date: str
+    return_date: str
+    airline_name: str
+    notified_at: datetime | None = None
+
+
 def _percentile(sorted_vals: list[int], q: float) -> int | None:
     """從已排序整數清單計算線性插值百分位（0.0 ~ 1.0）。"""
     if not sorted_vals:
@@ -42,19 +102,52 @@ def _percentile(sorted_vals: list[int], q: float) -> int | None:
     return int(round(sorted_vals[lo] + (sorted_vals[hi] - sorted_vals[lo]) * frac))
 
 
+def evaluate_notification_eligibility(
+    *,
+    last_record: tuple[datetime, int] | None,
+    current_price: int,
+    cooldown_hours: int,
+    price_drop_renotify_twd: int,
+    renotify_on_cooldown_expiry: bool = False,
+    now: datetime | None = None,
+) -> tuple[bool, str]:
+    """純函式：依據前次通知紀錄判斷此筆必搶特價是否該寄出通知。"""
+    if last_record is None:
+        return True, "新發現必搶"
+
+    ref_now = parse_taipei_datetime(iso_taipei(now))
+    last_time, last_price = last_record
+
+    if last_price - current_price >= price_drop_renotify_twd:
+        return True, f"再降價 -{last_price - current_price:,} 元！"
+
+    if renotify_on_cooldown_expiry and ref_now - last_time >= timedelta(hours=cooldown_hours):
+        return True, "冷卻期滿持續特價"
+
+    return False, "已通知過（無明顯再降價）"
+
+
 class FlightDatabase:
     def __init__(self, db_path: Path) -> None:
         self.db_path = Path(db_path)
         self.db_path.parent.mkdir(parents=True, exist_ok=True)
         self._init_schema()
 
-    def _connect(self) -> sqlite3.Connection:
-        conn = sqlite3.connect(self.db_path)
+    @contextmanager
+    def _session(self) -> Iterator[sqlite3.Connection]:
+        """安全連線管理：自動 commit/rollback，並於退出時確實關閉 SQLite 連線。"""
+        conn = sqlite3.connect(self.db_path, timeout=30.0)
         conn.row_factory = sqlite3.Row
-        return conn
+        try:
+            conn.execute("PRAGMA busy_timeout = 15000")
+            conn.execute("PRAGMA foreign_keys = ON")
+            with conn:
+                yield conn
+        finally:
+            conn.close()
 
     def _init_schema(self) -> None:
-        with self._connect() as conn:
+        with self._session() as conn:
             conn.executescript(
                 """
                 CREATE TABLE IF NOT EXISTS price_snapshots (
@@ -71,7 +164,10 @@ class FlightDatabase:
                     carrier_type TEXT NOT NULL,
                     trip_category TEXT NOT NULL,
                     price INTEGER NOT NULL,
-                    currency TEXT NOT NULL
+                    currency TEXT NOT NULL,
+                    depart_time TEXT DEFAULT '--:--',
+                    arrival_time TEXT DEFAULT '--:--',
+                    duration_minutes INTEGER DEFAULT 0
                 );
 
                 CREATE TABLE IF NOT EXISTS alert_history (
@@ -92,41 +188,23 @@ class FlightDatabase:
                     queries_executed INTEGER NOT NULL,
                     offers_found INTEGER NOT NULL,
                     deals_triggered INTEGER NOT NULL,
-                    emails_sent INTEGER NOT NULL
+                    emails_sent INTEGER NOT NULL,
+                    queries_failed INTEGER DEFAULT 0,
+                    blocked_count INTEGER DEFAULT 0,
+                    duration_seconds INTEGER DEFAULT 0,
+                    status TEXT DEFAULT 'ok',
+                    error_summary TEXT DEFAULT ''
                 );
                 """
             )
 
-            # 舊版資料庫平滑遷移：補上 scan_date 與 deal_key 欄位並回填既有快照
-            existing_cols = {
-                row["name"]
-                for row in conn.execute("PRAGMA table_info(price_snapshots)").fetchall()
-            }
-            if "scan_date" not in existing_cols:
-                conn.execute("ALTER TABLE price_snapshots ADD COLUMN scan_date TEXT")
-            if "deal_key" not in existing_cols:
-                conn.execute("ALTER TABLE price_snapshots ADD COLUMN deal_key TEXT")
-
-            conn.execute(
-                """
-                UPDATE price_snapshots
-                SET scan_date = substr(scanned_at, 1, 10)
-                WHERE scan_date IS NULL OR scan_date = ''
-                """
-            )
-            conn.execute(
-                """
-                UPDATE price_snapshots
-                SET deal_key = UPPER(origin) || '|' || UPPER(dest) || '|' || depart_date || '|' || return_date || '|' || airline_name
-                WHERE deal_key IS NULL OR deal_key = ''
-                """
-            )
+            version = int(conn.execute("PRAGMA user_version").fetchone()[0])
+            if version < CURRENT_SCHEMA_VERSION:
+                self._migrate_to_v2(conn)
+                conn.execute(f"PRAGMA user_version = {CURRENT_SCHEMA_VERSION}")
 
             conn.executescript(
                 """
-                CREATE INDEX IF NOT EXISTS idx_snapshots_route_airline
-                ON price_snapshots (origin, dest, airline_name, trip_category, scanned_at);
-
                 CREATE INDEX IF NOT EXISTS idx_snapshots_city_cat_date
                 ON price_snapshots (dest_city_code, carrier_type, trip_category, scanned_at, price);
 
@@ -137,6 +215,49 @@ class FlightDatabase:
                 ON price_snapshots (scan_date);
                 """
             )
+
+    def _migrate_to_v2(self, conn: sqlite3.Connection) -> None:
+        """平滑升級舊版資料庫至 Schema v2，移除冗餘索引並補齊時段與健康度欄位。"""
+        snap_cols = {row["name"] for row in conn.execute("PRAGMA table_info(price_snapshots)").fetchall()}
+        if "scan_date" not in snap_cols:
+            conn.execute("ALTER TABLE price_snapshots ADD COLUMN scan_date TEXT")
+        if "deal_key" not in snap_cols:
+            conn.execute("ALTER TABLE price_snapshots ADD COLUMN deal_key TEXT")
+        if "depart_time" not in snap_cols:
+            conn.execute("ALTER TABLE price_snapshots ADD COLUMN depart_time TEXT DEFAULT '--:--'")
+        if "arrival_time" not in snap_cols:
+            conn.execute("ALTER TABLE price_snapshots ADD COLUMN arrival_time TEXT DEFAULT '--:--'")
+        if "duration_minutes" not in snap_cols:
+            conn.execute("ALTER TABLE price_snapshots ADD COLUMN duration_minutes INTEGER DEFAULT 0")
+
+        conn.execute(
+            """
+            UPDATE price_snapshots
+            SET scan_date = substr(scanned_at, 1, 10)
+            WHERE scan_date IS NULL OR scan_date = ''
+            """
+        )
+        conn.execute(
+            """
+            UPDATE price_snapshots
+            SET deal_key = UPPER(origin) || '|' || UPPER(dest) || '|' || depart_date || '|' || return_date || '|' || airline_name
+            WHERE deal_key IS NULL OR deal_key = ''
+            """
+        )
+
+        # 移除全專案未曾查詢過的冗餘索引，縮小 DB 體積並加速寫入
+        conn.execute("DROP INDEX IF EXISTS idx_snapshots_route_airline")
+
+        run_cols = {row["name"] for row in conn.execute("PRAGMA table_info(scan_runs)").fetchall()}
+        for col_name, col_def in (
+            ("queries_failed", "INTEGER DEFAULT 0"),
+            ("blocked_count", "INTEGER DEFAULT 0"),
+            ("duration_seconds", "INTEGER DEFAULT 0"),
+            ("status", "TEXT DEFAULT 'ok'"),
+            ("error_summary", "TEXT DEFAULT ''"),
+        ):
+            if col_name not in run_cols:
+                conn.execute(f"ALTER TABLE scan_runs ADD COLUMN {col_name} {col_def}")
 
     @staticmethod
     def build_deal_key(
@@ -161,52 +282,67 @@ class FlightDatabase:
         trip_category: str,
         price: int,
         currency: str,
+        depart_time: str = "--:--",
+        arrival_time: str = "--:--",
+        duration_minutes: int = 0,
         scanned_at: datetime | None = None,
     ) -> None:
-        ref = scanned_at or datetime.now()
+        ref = scanned_at or now_taipei()
+        ts_iso = iso_taipei(ref)
         self.record_snapshots_bulk(
             [
-                (
-                    ref.isoformat(timespec="seconds"),
-                    ref.date().isoformat(),
-                    self.build_deal_key(origin, dest, depart_date, return_date, airline_name),
-                    origin.upper(),
-                    dest.upper(),
-                    dest_city_code.upper(),
-                    depart_date,
-                    return_date,
-                    airline_name,
-                    carrier_type,
-                    trip_category,
-                    int(price),
-                    currency.upper(),
+                PriceSnapshotRow(
+                    scanned_at=ts_iso,
+                    scan_date=ts_iso[:10],
+                    deal_key=self.build_deal_key(origin, dest, depart_date, return_date, airline_name),
+                    origin=origin.upper(),
+                    dest=dest.upper(),
+                    dest_city_code=dest_city_code.upper(),
+                    depart_date=depart_date,
+                    return_date=return_date,
+                    airline_name=airline_name,
+                    carrier_type=carrier_type,
+                    trip_category=trip_category,
+                    price=int(price),
+                    currency=currency.upper(),
+                    depart_time=depart_time,
+                    arrival_time=arrival_time,
+                    duration_minutes=int(duration_minutes),
                 )
             ]
         )
 
     def record_snapshots_bulk(
         self,
-        rows: Iterable[tuple[str, str, str, str, str, str, str, str, str, str, str, int, str]],
+        rows: Iterable[PriceSnapshotRow | tuple],
     ) -> None:
-        """單一交易批次寫入票價快照，避免大量單筆 commit 造成磁碟 I/O 瓶頸。"""
-        row_list = list(rows)
-        if not row_list:
+        """單一交易批次寫入票價快照（支援 PriceSnapshotRow 與舊版 13 欄 tuple）。"""
+        normalized: list[tuple] = []
+        for item in rows:
+            if isinstance(item, PriceSnapshotRow):
+                normalized.append(item.to_tuple())
+            elif len(item) == 13:
+                normalized.append((*item, "--:--", "--:--", 0))
+            else:
+                normalized.append(tuple(item))
+        if not normalized:
             return
-        with self._connect() as conn:
+        with self._session() as conn:
             conn.executemany(
                 """
                 INSERT INTO price_snapshots (
                     scanned_at, scan_date, deal_key, origin, dest, dest_city_code,
                     depart_date, return_date, airline_name, carrier_type,
-                    trip_category, price, currency
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    trip_category, price, currency,
+                    depart_time, arrival_time, duration_minutes
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
-                row_list,
+                normalized,
             )
 
     def get_history_overview(self) -> HistoryOverview:
         """回傳私人歷史資料庫目前累積的不重複掃描天數與總快照數。"""
-        with self._connect() as conn:
+        with self._session() as conn:
             row = conn.execute(
                 """
                 SELECT COUNT(DISTINCT scan_date) AS days, COUNT(*) AS cnt
@@ -231,29 +367,30 @@ class FlightDatabase:
         percentile_q: float = 0.05,
         now: datetime | None = None,
     ) -> HistoricalStats:
-        """取得同城市、同航空類型、同假別近 30 天均價與近 90 天歷史新低／P5／P50／有效掃描天數。"""
-        ref_now = now or datetime.now()
-        cutoff_long = (ref_now - timedelta(days=max(days, window_days))).isoformat(timespec="seconds")
-        cutoff_30d = (ref_now - timedelta(days=days)).isoformat(timespec="seconds")
+        """取得同城市、同航空類型、同假別之歷史統計（先按每日×班次取最低價去重，避免同日重跑加權偏差）。"""
+        ref_now = parse_taipei_datetime(iso_taipei(now))
+        cutoff_long = iso_taipei(ref_now - timedelta(days=max(days, window_days)))
+        cutoff_30d_date = (ref_now - timedelta(days=days)).date().isoformat()
+        before_iso = iso_taipei(ref_now)
 
-        with self._connect() as conn:
+        with self._session() as conn:
             rows = conn.execute(
                 """
-                SELECT price, scanned_at, scan_date
+                SELECT scan_date, deal_key, MIN(price) AS daily_min_price
                 FROM price_snapshots
                 WHERE dest_city_code = ?
                   AND carrier_type = ?
                   AND trip_category = ?
                   AND scanned_at >= ?
                   AND scanned_at < ?
-                ORDER BY price ASC
+                GROUP BY scan_date, deal_key
                 """,
                 (
                     dest_city_code.upper(),
                     carrier_type,
                     trip_category,
                     cutoff_long,
-                    ref_now.isoformat(timespec="seconds"),
+                    before_iso,
                 ),
             ).fetchall()
 
@@ -268,9 +405,9 @@ class FlightDatabase:
                 p50_price_90d=None,
             )
 
-        prices_long = [int(r["price"]) for r in rows]
-        scan_days = {str(r["scan_date"] or r["scanned_at"][:10]) for r in rows}
-        prices_30d = [int(r["price"]) for r in rows if str(r["scanned_at"]) >= cutoff_30d]
+        prices_long = sorted(int(r["daily_min_price"]) for r in rows)
+        scan_days = {str(r["scan_date"]) for r in rows if r["scan_date"]}
+        prices_30d = [int(r["daily_min_price"]) for r in rows if str(r["scan_date"] or "") >= cutoff_30d_date]
 
         avg_30 = (sum(prices_30d) / len(prices_30d)) if prices_30d else None
         min_30 = min(prices_30d) if prices_30d else None
@@ -285,6 +422,52 @@ class FlightDatabase:
             p50_price_90d=_percentile(prices_long, 0.50),
         )
 
+    def get_latest_deal_snapshots_map(
+        self,
+        *,
+        deal_keys: Iterable[str],
+        before: datetime | None = None,
+        lookback_days: int = 14,
+    ) -> dict[str, tuple[int, datetime]]:
+        """使用 Window Function 批次取得每組 deal_key 最近一次掃描之 (票價, 掃描時間)。"""
+        unique_keys = list(dict.fromkeys(deal_keys))
+        if not unique_keys:
+            return {}
+        ref_now = parse_taipei_datetime(iso_taipei(before))
+        cutoff = iso_taipei(ref_now - timedelta(days=lookback_days))
+        before_iso = iso_taipei(ref_now)
+
+        result: dict[str, tuple[int, datetime]] = {}
+        chunk_size = 400
+        with self._session() as conn:
+            for i in range(0, len(unique_keys), chunk_size):
+                chunk = unique_keys[i : i + chunk_size]
+                placeholders = ",".join("?" for _ in chunk)
+                rows = conn.execute(
+                    f"""
+                    SELECT deal_key, price, scanned_at
+                    FROM (
+                        SELECT
+                            deal_key,
+                            price,
+                            scanned_at,
+                            ROW_NUMBER() OVER (PARTITION BY deal_key ORDER BY scanned_at DESC) AS rn
+                        FROM price_snapshots
+                        WHERE deal_key IN ({placeholders})
+                          AND scanned_at >= ?
+                          AND scanned_at < ?
+                    )
+                    WHERE rn = 1
+                    """,
+                    (*chunk, cutoff, before_iso),
+                ).fetchall()
+                for row in rows:
+                    result[str(row["deal_key"])] = (
+                        int(row["price"]),
+                        parse_taipei_datetime(str(row["scanned_at"])),
+                    )
+        return result
+
     def get_latest_deal_prices_map(
         self,
         *,
@@ -292,35 +475,34 @@ class FlightDatabase:
         before: datetime | None = None,
         lookback_days: int = 14,
     ) -> dict[str, int]:
-        """批次查詢每組 deal_key 在本次掃描之前的最近一次票價，用於偵測單日跳水。"""
+        """向下相容介面：批次查詢每組 deal_key 最近一次票價。"""
+        snaps = self.get_latest_deal_snapshots_map(
+            deal_keys=deal_keys,
+            before=before,
+            lookback_days=lookback_days,
+        )
+        return {dk: price for dk, (price, _) in snaps.items()}
+
+    def get_alert_history_map(self, deal_keys: Iterable[str]) -> dict[str, tuple[datetime, int]]:
+        """批次查詢 alert_history，消除 evaluate_offers 迴圈內的 N+1 資料庫查詢。"""
         unique_keys = list(dict.fromkeys(deal_keys))
         if not unique_keys:
             return {}
-        ref_now = before or datetime.now()
-        cutoff = (ref_now - timedelta(days=lookback_days)).isoformat(timespec="seconds")
-        before_iso = ref_now.isoformat(timespec="seconds")
-
-        result: dict[str, int] = {}
+        result: dict[str, tuple[datetime, int]] = {}
         chunk_size = 400
-        with self._connect() as conn:
+        with self._session() as conn:
             for i in range(0, len(unique_keys), chunk_size):
                 chunk = unique_keys[i : i + chunk_size]
                 placeholders = ",".join("?" for _ in chunk)
                 rows = conn.execute(
-                    f"""
-                    SELECT deal_key, price, scanned_at
-                    FROM price_snapshots
-                    WHERE deal_key IN ({placeholders})
-                      AND scanned_at >= ?
-                      AND scanned_at < ?
-                    ORDER BY deal_key ASC, scanned_at DESC
-                    """,
-                    (*chunk, cutoff, before_iso),
+                    f"SELECT deal_key, last_notified_at, last_price FROM alert_history WHERE deal_key IN ({placeholders})",
+                    chunk,
                 ).fetchall()
                 for row in rows:
-                    dk = str(row["deal_key"])
-                    if dk not in result:
-                        result[dk] = int(row["price"])
+                    result[str(row["deal_key"])] = (
+                        parse_taipei_datetime(str(row["last_notified_at"])),
+                        int(row["last_price"]),
+                    )
         return result
 
     def should_notify(
@@ -333,27 +515,47 @@ class FlightDatabase:
         renotify_on_cooldown_expiry: bool = False,
         now: datetime | None = None,
     ) -> tuple[bool, str]:
-        """判斷此筆特價是否應該發送通知（新發現 / 再降價達標；預設關閉冷卻期滿盲目重寄）。"""
-        ref_now = now or datetime.now()
-        with self._connect() as conn:
-            row = conn.execute(
-                "SELECT last_notified_at, last_price FROM alert_history WHERE deal_key = ?",
-                (deal_key,),
-            ).fetchone()
+        """判斷單筆特價是否應該發送通知。"""
+        history = self.get_alert_history_map([deal_key])
+        return evaluate_notification_eligibility(
+            last_record=history.get(deal_key),
+            current_price=current_price,
+            cooldown_hours=cooldown_hours,
+            price_drop_renotify_twd=price_drop_renotify_twd,
+            renotify_on_cooldown_expiry=renotify_on_cooldown_expiry,
+            now=now,
+        )
 
-        if row is None:
-            return True, "新發現必搶"
-
-        last_time = datetime.fromisoformat(row["last_notified_at"])
-        last_price = int(row["last_price"])
-
-        if last_price - current_price >= price_drop_renotify_twd:
-            return True, f"再降價 -{last_price - current_price:,} 元！"
-
-        if renotify_on_cooldown_expiry and ref_now - last_time >= timedelta(hours=cooldown_hours):
-            return True, "冷卻期滿持續特價"
-
-        return False, "已通知過（無明顯再降價）"
+    def mark_notified_bulk(self, records: Iterable[NotifiedRecord]) -> None:
+        """單一交易批次更新 alert_history（僅標記實際出現在 Email 中的特價卡片）。"""
+        payload = [
+            (
+                rec.deal_key,
+                iso_taipei(rec.notified_at),
+                int(rec.price),
+                rec.origin.upper(),
+                rec.dest.upper(),
+                rec.depart_date,
+                rec.return_date,
+                rec.airline_name,
+            )
+            for rec in records
+        ]
+        if not payload:
+            return
+        with self._session() as conn:
+            conn.executemany(
+                """
+                INSERT INTO alert_history (
+                    deal_key, last_notified_at, last_price, origin, dest,
+                    depart_date, return_date, airline_name
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                ON CONFLICT(deal_key) DO UPDATE SET
+                    last_notified_at = excluded.last_notified_at,
+                    last_price = excluded.last_price
+                """,
+                payload,
+            )
 
     def mark_notified(
         self,
@@ -367,29 +569,57 @@ class FlightDatabase:
         airline_name: str,
         notified_at: datetime | None = None,
     ) -> None:
-        ts = (notified_at or datetime.now()).isoformat(timespec="seconds")
-        with self._connect() as conn:
-            conn.execute(
-                """
-                INSERT INTO alert_history (
-                    deal_key, last_notified_at, last_price, origin, dest,
-                    depart_date, return_date, airline_name
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
-                ON CONFLICT(deal_key) DO UPDATE SET
-                    last_notified_at = excluded.last_notified_at,
-                    last_price = excluded.last_price
-                """,
-                (
-                    deal_key,
-                    ts,
-                    int(price),
-                    origin.upper(),
-                    dest.upper(),
-                    depart_date,
-                    return_date,
-                    airline_name,
-                ),
+        self.mark_notified_bulk(
+            [
+                NotifiedRecord(
+                    deal_key=deal_key,
+                    price=price,
+                    origin=origin,
+                    dest=dest,
+                    depart_date=depart_date,
+                    return_date=return_date,
+                    airline_name=airline_name,
+                    notified_at=notified_at,
+                )
+            ]
+        )
+
+    def prune_old_data(
+        self,
+        *,
+        retention_days: int = 120,
+        today: date | None = None,
+        vacuum_threshold: int = 200,
+    ) -> tuple[int, int]:
+        """清理超期歷史快照與已過出發日的通知去重紀錄，必要時執行 VACUUM 壓縮檔案體積。"""
+        ref_today = today or today_taipei()
+        cutoff_scan_date = (ref_today - timedelta(days=max(30, retention_days))).isoformat()
+        today_iso = ref_today.isoformat()
+
+        with self._session() as conn:
+            cur1 = conn.execute(
+                "DELETE FROM price_snapshots WHERE scan_date < ?",
+                (cutoff_scan_date,),
             )
+            cur2 = conn.execute(
+                "DELETE FROM alert_history WHERE depart_date < ?",
+                (today_iso,),
+            )
+            pruned_snaps = int(cur1.rowcount or 0)
+            pruned_alerts = int(cur2.rowcount or 0)
+
+        if pruned_snaps + pruned_alerts >= vacuum_threshold:
+            conn = sqlite3.connect(self.db_path, timeout=30.0)
+            try:
+                conn.execute("VACUUM")
+            finally:
+                conn.close()
+            logger.info(
+                "資料庫已清理 %d 筆超期快照與 %d 筆過期通知紀錄並完成 VACUUM。",
+                pruned_snaps,
+                pruned_alerts,
+            )
+        return pruned_snaps, pruned_alerts
 
     def record_scan_run(
         self,
@@ -400,21 +630,33 @@ class FlightDatabase:
         offers_found: int,
         deals_triggered: int,
         emails_sent: int,
+        queries_failed: int = 0,
+        blocked_count: int = 0,
+        status: str = "ok",
+        error_summary: str = "",
     ) -> None:
-        with self._connect() as conn:
+        duration_sec = max(0, int((finished_at - started_at).total_seconds()))
+        with self._session() as conn:
             conn.execute(
                 """
                 INSERT INTO scan_runs (
                     started_at, finished_at, queries_executed,
-                    offers_found, deals_triggered, emails_sent
-                ) VALUES (?, ?, ?, ?, ?, ?)
+                    offers_found, deals_triggered, emails_sent,
+                    queries_failed, blocked_count, duration_seconds,
+                    status, error_summary
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 (
-                    started_at.isoformat(timespec="seconds"),
-                    finished_at.isoformat(timespec="seconds"),
-                    queries_executed,
-                    offers_found,
-                    deals_triggered,
-                    emails_sent,
+                    iso_taipei(started_at),
+                    iso_taipei(finished_at),
+                    int(queries_executed),
+                    int(offers_found),
+                    int(deals_triggered),
+                    int(emails_sent),
+                    int(queries_failed),
+                    int(blocked_count),
+                    duration_sec,
+                    status,
+                    error_summary[:500],
                 ),
             )

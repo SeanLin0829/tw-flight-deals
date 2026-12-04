@@ -1,8 +1,7 @@
 fast-flights>=3.1.0
-typing_extensions>=4.12.0
+selectolax>=0.3.21
 PyYAML>=6.0.1
 python-dotenv>=1.0.1
 holidays>=0.58
 Jinja2>=3.1.4
-requests>=2.32.3
 pytest>=8.3.0

@@ -1,13 +1,17 @@
-"""台灣與日韓假日／連假判斷、請假天數 (PTO) 計算與未來三個月智慧日期組合規劃器。"""
+"""台灣與日韓假日／連假判斷、請假天數 (PTO) 計算與分城市智慧日期組合規劃器。"""
 
 from __future__ import annotations
 
+import logging
 from dataclasses import dataclass
 from datetime import date, timedelta
 
 import holidays
 
-from src.config_loader import AppConfig, HolidaysConfig
+from src.clock import today_taipei
+from src.config_loader import AppConfig, DestinationConfig, HolidaysConfig, ScanCombo
+
+logger = logging.getLogger(__name__)
 
 
 @dataclass(frozen=True)
@@ -45,7 +49,7 @@ class HolidayCalendar:
     def __init__(self, holidays_cfg: HolidaysConfig, years: list[int] | None = None) -> None:
         self.cfg = holidays_cfg
         if years is None:
-            today = date.today()
+            today = today_taipei()
             years = [today.year, today.year + 1, today.year + 2]
         self._years = sorted(set(years))
 
@@ -58,14 +62,16 @@ class HolidayCalendar:
             try:
                 self._custom_tw[date.fromisoformat(ds)] = name
             except ValueError:
-                continue
+                logger.warning("config.yaml 自訂假日日期格式無效，已略過：%s (%s)", ds, name)
 
         self._makeup_workdays: set[date] = set()
         for ds in holidays_cfg.tw_makeup_workdays:
             try:
                 self._makeup_workdays.add(date.fromisoformat(ds))
             except ValueError:
-                continue
+                logger.warning("config.yaml 補班日日期格式無效，已略過：%s", ds)
+
+        self._lw_cache: dict[tuple[date, date], list[LongWeekend]] = {}
 
     def get_tw_holiday_name(self, d: date) -> str | None:
         if d in self._makeup_workdays:
@@ -93,8 +99,12 @@ class HolidayCalendar:
         return d.weekday() >= 5  # 週六 (5) 或 週日 (6)
 
     def find_tw_long_weekends(self, start: date, end: date) -> list[LongWeekend]:
-        """找出區間內所有連續放假 >= min_consecutive_holiday_days 且包含國定假日的台灣連假。"""
-        # 往前後多看 10 天以完整偵測跨界連假
+        """找出區間內所有連續放假 >= min_consecutive_holiday_days 且包含國定假日的台灣連假（含快取）。"""
+        cache_key = (start, end)
+        cached = self._lw_cache.get(cache_key)
+        if cached is not None:
+            return cached
+
         scan_start = start - timedelta(days=10)
         scan_end = end + timedelta(days=10)
 
@@ -124,7 +134,6 @@ class HolidayCalendar:
                     names.append(h)
             if not names:
                 continue
-            # 只保留與目標區間有重疊的連假
             if blk[-1] < start or blk[0] > end:
                 continue
             label = _simplify_holiday_label(names)
@@ -136,7 +145,18 @@ class HolidayCalendar:
                     length=len(blk),
                 )
             )
+        self._lw_cache[cache_key] = result
         return result
+
+    def count_pto_days(self, depart: date, ret: date) -> int:
+        """快速計算去回區間內的台灣上班日（需請假天數）。"""
+        pto = 0
+        cur = depart
+        while cur <= ret:
+            if not self.is_tw_day_off(cur):
+                pto += 1
+            cur += timedelta(days=1)
+        return pto
 
     def classify_trip(self, depart: date, ret: date, dest_country: str) -> TripCalendarInfo:
         """分析某組去回日期的假日分類、台灣連假名稱、日韓當地假日與需請假天數。"""
@@ -180,8 +200,7 @@ class HolidayCalendar:
                 overlapping_lw = lw
                 break
 
-        # 防呆：若需請假 > 3 天（例如週一去週五回僅沾到 1 天國定假日的「偽連假」），
-        # 不得套用寬鬆的台灣連假高門檻，改依是否跨週末歸類為週末或平日
+        # 防呆：若需請假 > 3 天（偽連假），不得套用寬鬆台灣連假門檻
         if overlapping_lw is not None and pto_days <= 3:
             trip_category = "holiday"
             holiday_label = f"{overlapping_lw.name}（{overlapping_lw.length}天）"
@@ -206,51 +225,110 @@ class HolidayCalendar:
             dest_holidays=dest_holidays,
         )
 
+    def _build_windows_from_combos(
+        self,
+        *,
+        combos: list[ScanCombo],
+        holiday_durations: list[int],
+        win_start: date,
+        win_end: date,
+        include_holiday_combos: bool,
+        max_pto_days: int,
+    ) -> list[tuple[date, date]]:
+        pairs: set[tuple[date, date]] = set()
+
+        # 1) 每週高勝率出發組合（依城市客製：如韓國 3/4/5 天、日本 4/5 天與錯峰週四/週六）
+        by_weekday: dict[int, list[int]] = {}
+        for c in combos:
+            by_weekday.setdefault(c.weekday, []).append(c.duration)
+
+        cur = win_start
+        while cur <= win_end:
+            durs = by_weekday.get(cur.weekday())
+            if durs:
+                for dur in durs:
+                    ret = cur + timedelta(days=max(1, dur - 1))
+                    if ret <= win_end + timedelta(days=7) and self.count_pto_days(cur, ret) <= max_pto_days:
+                        pairs.add((cur, ret))
+            cur += timedelta(days=1)
+
+        # 2) 未來三個月台灣國定連假黃金組合（含連假前 1 天、首日與第 2 天錯峰出發）
+        if include_holiday_combos and holiday_durations:
+            long_weekends = self.find_tw_long_weekends(win_start, win_end)
+            for lw in long_weekends:
+                candidate_departs = [
+                    lw.start_date - timedelta(days=1),
+                    lw.start_date,
+                    lw.start_date + timedelta(days=1),  # 錯峰第 2 天出發常避開最高價尖峰
+                ]
+                preferred_dur = min(
+                    holiday_durations,
+                    key=lambda d: abs(d - max(min(holiday_durations), min(6, lw.length))),
+                )
+                for dep in candidate_departs:
+                    if dep < win_start or dep > win_end:
+                        continue
+                    ret = dep + timedelta(days=max(1, preferred_dur - 1))
+                    if ret <= win_end + timedelta(days=10) and self.count_pto_days(dep, ret) <= max_pto_days:
+                        pairs.add((dep, ret))
+
+        return sorted(pairs)
+
+    def generate_search_windows_for_destination(
+        self,
+        config: AppConfig,
+        dest_cfg: DestinationConfig,
+        today: date | None = None,
+    ) -> list[tuple[date, date]]:
+        """依個別目的地設定產生未來三個月去回日期組合（強制符合 max_pto_days）。"""
+        base = today or today_taipei()
+        win_start = base + timedelta(days=config.general.min_days_ahead)
+        win_end = base + timedelta(days=config.general.max_days_ahead)
+
+        if dest_cfg.scan_combos:
+            combos = list(dest_cfg.scan_combos)
+        else:
+            sample_weekdays = sorted(set(config.scanner.weekday_sample_days) | set(config.scanner.weekend_sample_days))
+            combos = [
+                ScanCombo(weekday=wd, duration=dur)
+                for wd in sample_weekdays
+                for dur in config.general.trip_durations
+            ]
+
+        hol_durs = dest_cfg.holiday_trip_durations or config.general.holiday_trip_durations
+        return self._build_windows_from_combos(
+            combos=combos,
+            holiday_durations=hol_durs,
+            win_start=win_start,
+            win_end=win_end,
+            include_holiday_combos=config.scanner.include_holiday_combos,
+            max_pto_days=config.general.max_pto_days,
+        )
+
     def generate_search_windows(
         self,
         config: AppConfig,
         today: date | None = None,
     ) -> list[tuple[date, date]]:
-        """產生未來三個月的智慧掃描去回日期清單（每週平日/週末取樣 + 所有台灣連假黃金檔期）。"""
-        base = today or date.today()
+        """產生全域聯集的智慧掃描去回日期清單（向下相容舊介面，並套用 max_pto_days）。"""
+        base = today or today_taipei()
         win_start = base + timedelta(days=config.general.min_days_ahead)
         win_end = base + timedelta(days=config.general.max_days_ahead)
 
-        pairs: set[tuple[date, date]] = set()
-
-        # 1) 每週平日與週末代表出發日
-        sample_weekdays = set(config.scanner.weekday_sample_days) | set(config.scanner.weekend_sample_days)
-        cur = win_start
-        while cur <= win_end:
-            if cur.weekday() in sample_weekdays:
-                for dur in config.general.trip_durations:
-                    ret = cur + timedelta(days=max(1, dur - 1))
-                    if ret <= win_end + timedelta(days=7):
-                        pairs.add((cur, ret))
-            cur += timedelta(days=1)
-
-        # 2) 自動涵蓋未來 90 天內所有台灣國定連假黃金組合
-        if config.scanner.include_holiday_combos:
-            long_weekends = self.find_tw_long_weekends(win_start, win_end)
-            for lw in long_weekends:
-                # 連假前 1 天或連假首日出發，讓使用者請少少假玩滿連假
-                candidate_departs = [
-                    lw.start_date - timedelta(days=1),
-                    lw.start_date,
-                ]
-                for dep in candidate_departs:
-                    if dep < win_start or dep > win_end:
-                        continue
-                    # 選擇最貼合連假長度的 1~2 種停留天數，避免重複轟炸
-                    preferred_dur = min(
-                        config.general.holiday_trip_durations,
-                        key=lambda d: abs(d - max(4, min(6, lw.length))),
-                    )
-                    ret = dep + timedelta(days=max(1, preferred_dur - 1))
-                    if ret <= win_end + timedelta(days=10):
-                        pairs.add((dep, ret))
-
-        return sorted(pairs)
+        sample_weekdays = sorted(set(config.scanner.weekday_sample_days) | set(config.scanner.weekend_sample_days))
+        combos = [
+            ScanCombo(weekday=wd, duration=dur)
+            for wd in sample_weekdays
+            for dur in config.general.trip_durations
+        ]
+        return self._build_windows_from_combos(
+            combos=combos,
+            holiday_durations=config.general.holiday_trip_durations,
+            win_start=win_start,
+            win_end=win_end,
+            include_holiday_combos=config.scanner.include_holiday_combos,
+            max_pto_days=config.general.max_pto_days,
+        )
 
 
 def _simplify_holiday_label(names: list[str]) -> str:
@@ -261,14 +339,20 @@ def _simplify_holiday_label(names: list[str]) -> str:
         return "元旦連假"
     if any(k in joined for k in ("228", "和平紀念日", "Peace Memorial")):
         return "228連假"
-    if any(k in joined for k in ("清明", "兒童", "Tomb Sweeping", "Children")):
+    if any(k in joined for k in ("清明", "兒童", "民族掃墓", "Tomb Sweeping", "Children")):
         return "清明兒童連假"
+    if any(k in joined for k in ("勞動節", "Labor Day", "Labour Day")):
+        return "勞動節連假"
     if any(k in joined for k in ("端午", "Dragon Boat")):
         return "端午連假"
     if any(k in joined for k in ("中秋", "Mid-Autumn")):
         return "中秋連假"
+    if any(k in joined for k in ("孔子誕辰", "教師節", "Confucius")):
+        return "教師節連假"
     if any(k in joined for k in ("國慶", "雙十", "National Day")):
         return "國慶連假"
+    if any(k in joined for k in ("臺灣光復", "台灣光復", "古寧頭", "Retrocession")):
+        return "光復節連假"
     if any(k in joined for k in ("行憲", "Constitution")):
         return "行憲紀念日"
     return names[0] if names else "連假"
@@ -336,7 +420,6 @@ def translate_dest_holiday(raw_name: str, country: str) -> str:
     for part in parts:
         zh = table.get(part)
         if not zh:
-            # 處理複合補假名稱（例如 "OOO 대체 휴일"）
             if country.upper() == "KR" and "대체 휴일" in part:
                 base = part.replace("대체 휴일", "").strip()
                 base_zh = table.get(base, base)
@@ -346,4 +429,3 @@ def translate_dest_holiday(raw_name: str, country: str) -> str:
         if zh not in translated:
             translated.append(zh)
     return "／".join(translated)
-

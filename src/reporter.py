@@ -4,18 +4,21 @@ from __future__ import annotations
 
 import csv
 import json
-import shutil
-import statistics
-from collections import defaultdict
+import os
+import tempfile
 from datetime import datetime
 from pathlib import Path
 from typing import Any
+from urllib.parse import parse_qs, urlparse
 
-from jinja2 import Template
+from jinja2 import Environment, select_autoescape
 
 from src.analyzer import AnalysisResult
 from src.calendar_utils import LongWeekend
+from src.clock import now_taipei, parse_time_hour
 from src.config_loader import AppConfig
+
+_JINJA_ENV = Environment(autoescape=select_autoescape(default=True, default_for_string=True))
 
 # 精選 Wikimedia Commons CC 授權實景攝影（Hallmark 圖庫）
 CITY_PHOTOS: dict[str, dict[str, str]] = {
@@ -53,15 +56,66 @@ HERO_PHOTO_URL = CITY_PHOTOS["首爾"]["url"]
 
 
 def _safe_json_for_script(obj: Any) -> str:
-    """將物件序列化為可安全內嵌於 <script> 的 JSON 字串。"""
-    return json.dumps(obj, ensure_ascii=False).replace("</", "<\\/")
+    """將物件序列化為緊湊且防 XSS 逃逸的 JSON 字串，供 <script type='application/json'> 內嵌。"""
+    return (
+        json.dumps(obj, ensure_ascii=False, separators=(",", ":"))
+        .replace("&", "\\u0026")
+        .replace("<", "\\u003c")
+        .replace(">", "\\u003e")
+        .replace("\u2028", "\\u2028")
+        .replace("\u2029", "\\u2029")
+    )
+
+
+def _sanitize_url(url: str) -> str:
+    """僅允許 http:// 或 https:// 協定，阻擋 javascript: / data: 注入。"""
+    cleaned = (url or "").strip()
+    if cleaned.startswith(("https://", "http://")):
+        return cleaned
+    return "#"
+
+
+def _extract_google_tfs_or_url(url: str) -> str:
+    """若為標準 Google Flights tfs 連結，僅保留精簡 tfs token（可大幅縮小 JSON 體積）。"""
+    safe = _sanitize_url(url)
+    if safe == "#":
+        return "#"
+    parsed = urlparse(safe)
+    if parsed.netloc == "www.google.com" and parsed.path == "/travel/flights":
+        qs = parse_qs(parsed.query)
+        tfs = qs.get("tfs", [None])[0]
+        if tfs:
+            return f"tfs:{tfs}"
+    return safe
+
+
+def _atomic_write_text(path: Path, content: str, encoding: str = "utf-8") -> None:
+    """透過同目錄暫存檔 + os.replace 達成原子寫入，避免寫檔中途損毀報表。"""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fd, tmp_name = tempfile.mkstemp(prefix=f".{path.name}.", suffix=".tmp", dir=str(path.parent))
+    tmp_path = Path(tmp_name)
+    try:
+        with os.fdopen(fd, "w", encoding=encoding, newline="") as f:
+            f.write(content)
+        os.replace(tmp_path, path)
+    except Exception:
+        if tmp_path.exists():
+            tmp_path.unlink(missing_ok=True)
+        raise
+
+
+def _prune_old_reports(reports_dir: Path, keep_count: int) -> None:
+    """自動清理超過保留數量的舊時間戳 HTML / CSV 報表（永遠保留 latest.html / latest.csv）。"""
+    for pattern in ("flight_report_*.html", "flight_report_*.csv"):
+        files = sorted(reports_dir.glob(pattern), key=lambda p: p.name, reverse=True)
+        for stale in files[keep_count:]:
+            stale.unlink(missing_ok=True)
 
 
 def classify_departure_slot(depart_time: str) -> tuple[str, str, bool]:
-    """依起飛時間 (HH:MM) 分類時段，回傳 (slot_key, zh_label, is_red_eye)。"""
-    try:
-        hour = int((depart_time or "").split(":")[0])
-    except (ValueError, IndexError):
+    """依起飛時間 (HH:MM) 分類時段，回傳 (slot_key, zh_label, is_red_eye)。缺失時間不誤判紅眼。"""
+    hour = parse_time_hour(depart_time)
+    if hour is None:
         return ("unknown", "", False)
     if 0 <= hour < 6:
         return ("red_eye", "紅眼", True)
@@ -72,15 +126,7 @@ def classify_departure_slot(depart_time: str) -> tuple[str, str, bool]:
     return ("evening", "晚去", False)
 
 
-def _compute_percentile_rank(prices: list[int], value: int) -> int:
-    """回傳 value 在 prices 中的百分位（0 = 最低點、100 = 最高點）。"""
-    if len(prices) <= 1:
-        return 0
-    lower = sum(1 for p in prices if p < value)
-    return int(round((lower / (len(prices) - 1)) * 100))
-
-
-_HTML_TEMPLATE = Template(
+_HTML_TEMPLATE = _JINJA_ENV.from_string(
     r"""<!DOCTYPE html>
 <html lang="zh-Hant">
 <head>
@@ -756,6 +802,26 @@ details.threshold-drawer .table-scroll { overflow-x: auto; }
   color: var(--color-muted);
 }
 
+.mobile-sort-wrap {
+  display: none;
+  align-items: center;
+  gap: 6px;
+  font-size: var(--text-xs);
+  color: var(--color-well-muted);
+}
+.mobile-sort-wrap select {
+  padding: 5px 10px;
+  border-radius: var(--radius-inner);
+  border: 1px solid var(--color-well-rule);
+  background: var(--color-well-card);
+  color: var(--color-well-ink);
+  font-size: var(--text-xs);
+}
+.dc-card.img-err {
+  background: linear-gradient(155deg, oklch(26% 0.04 268), oklch(19% 0.03 240));
+}
+.dc-card.img-err img { display: none; }
+
 @media (max-width: 64rem) {
   :root { --gutter: 20px; }
   .hero-split { grid-template-columns: 1fr; }
@@ -763,6 +829,7 @@ details.threshold-drawer .table-scroll { overflow-x: auto; }
   .more-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 }
 @media (max-width: 52rem) {
+  .mobile-sort-wrap { display: inline-flex; }
   .offers-table thead { display: none; }
   .offers-table tbody { display: flex; flex-direction: column; gap: var(--space-xs); }
   .offers-table tbody tr {
@@ -817,16 +884,16 @@ details.threshold-drawer .table-scroll { overflow-x: auto; }
       <div>
         <h1 class="hero-title">台北飛日韓特價機票</h1>
         <p class="hero-sub">從松山與桃園直飛七座日韓城市，整合含行李實付價與台灣連假請假天數，直接挑出未來三個月最值得出發的班次。</p>
-        <p class="hero-meta">更新時間 {{ generated_at }}，直飛來回含稅 TWD{% if history_days > 0 %} ｜ 私人歷史庫已累積 {{ history_days }} 天 ({{ "{:,}".format(total_snapshots) }} 筆){% endif %}</p>
+        <p class="hero-meta">更新時間 {{ generated_at }}，直飛來回含稅 TWD{% if exclude_redeye %} ｜ 已排除紅眼班機{% endif %} ｜ 請假 ≤ {{ max_pto_days }} 天{% if history_days > 0 %} ｜ 私人歷史庫已累積 {{ history_days }} 天 ({{ "{:,}".format(total_snapshots) }} 筆){% endif %}</p>
         <div class="hero-controls">
           <button id="btn-baggage" class="glass-toggle" type="button" aria-pressed="true">含 20kg 行李實付 (+{{ "{:,}".format(lcc_baggage_estimate_twd) }})</button>
-          <button id="btn-no-redeye" class="glass-toggle" type="button" aria-pressed="false">排除紅眼航班</button>
+          <button id="btn-no-redeye" class="glass-toggle" type="button" aria-pressed="{{ 'true' if exclude_redeye else 'false' }}">排除紅眼航班</button>
         </div>
       </div>
 
       <section class="glass-panel" aria-label="本期 3 張必搶神票">
         <div class="glass-head">
-          <span>本期 3 張必搶神票</span>
+          <span id="hero-panel-title">本期 3 張必搶神票</span>
           <span id="hero-mode-hint"></span>
         </div>
         <div class="hero-grid" id="hero-grid"></div>
@@ -859,7 +926,8 @@ details.threshold-drawer .table-scroll { overflow-x: auto; }
         <div class="chip-group">
           <button id="btn-group-dates" class="w-chip" type="button" aria-pressed="true">折疊同航線</button>
           <button id="btn-toggle-chart" class="w-chip" type="button" aria-expanded="false" aria-controls="chart-drawer">走勢圖</button>
-          <button id="btn-more-filters" class="w-chip" type="button" aria-expanded="false" aria-controls="more-filters-drawer">更多篩選</button>
+          <button id="btn-more-filters" class="w-chip" type="button" aria-expanded="false" aria-controls="more-filters-drawer">更多篩選<span id="more-count-badge"></span></button>
+          <button id="btn-reset" class="w-chip" type="button">重設</button>
         </div>
       </div>
 
@@ -913,7 +981,6 @@ details.threshold-drawer .table-scroll { overflow-x: auto; }
               <option value="SA">必搶與超值 (S/A)</option>
             </select>
           </div>
-          <button id="btn-reset" class="w-chip" type="button">重設</button>
         </div>
 
         {% if threshold_rows %}
@@ -964,6 +1031,16 @@ details.threshold-drawer .table-scroll { overflow-x: auto; }
 
       <div class="well-status">
         <span id="result-status" role="status" aria-atomic="true"></span>
+        <label class="mobile-sort-wrap" for="mobile-sort">
+          排序
+          <select id="mobile-sort" aria-label="排序方式">
+            <option value="price:asc">實付價 低→高</option>
+            <option value="price:desc">實付價 高→低</option>
+            <option value="depart_date:asc">出發日期 近→遠</option>
+            <option value="depart_date:desc">出發日期 遠→近</option>
+            <option value="pto_days:asc">請假天數 少→多</option>
+          </select>
+        </label>
         <span>點擊星號可加入個人比價清單</span>
       </div>
 
@@ -995,22 +1072,94 @@ details.threshold-drawer .table-scroll { overflow-x: auto; }
 
     <footer class="credits">
       Photographs:
-      <a href="https://commons.wikimedia.org/wiki/File:Gyedong-gil_street_with_climbing_plants_at_golden_hour_in_Seoul_South_Korea.jpg" target="_blank" rel="noopener">Basile Morin (Seoul, Kyoto)</a>,
-      <a href="https://commons.wikimedia.org/wiki/File:Onta_Pottery_drying_in_the_sun.jpg" target="_blank" rel="noopener">STA3816</a>,
-      <a href="https://commons.wikimedia.org/wiki/File:Aerial_View,_A_coastline_of_Hailing_Island,_Yangjiang_City.jpg" target="_blank" rel="noopener">YikyuenG</a>,
-      <a href="https://commons.wikimedia.org/wiki/File:Newlyn_old_harbour_pier_July_2026_01.jpg" target="_blank" rel="noopener">ArildV</a>,
-      <a href="https://commons.wikimedia.org/wiki/File:Peterborough_(AU),_Port_Campbell_National_Park,_Worm_Bay_--_2019_--_0863.jpg" target="_blank" rel="noopener">Dietmar Rabich</a>,
-      <a href="https://commons.wikimedia.org/wiki/File:Mountain_hut_Ciadinat_S%C3%ABlva.jpg" target="_blank" rel="noopener">Wikimedia Commons (CC BY-SA)</a>.
+      <a href="https://commons.wikimedia.org/wiki/File:Gyedong-gil_street_with_climbing_plants_at_golden_hour_in_Seoul_South_Korea.jpg" target="_blank" rel="noopener noreferrer">Basile Morin (Seoul, Kyoto)</a>,
+      <a href="https://commons.wikimedia.org/wiki/File:Onta_Pottery_drying_in_the_sun.jpg" target="_blank" rel="noopener noreferrer">STA3816</a>,
+      <a href="https://commons.wikimedia.org/wiki/File:Aerial_View,_A_coastline_of_Hailing_Island,_Yangjiang_City.jpg" target="_blank" rel="noopener noreferrer">YikyuenG</a>,
+      <a href="https://commons.wikimedia.org/wiki/File:Newlyn_old_harbour_pier_July_2026_01.jpg" target="_blank" rel="noopener noreferrer">ArildV</a>,
+      <a href="https://commons.wikimedia.org/wiki/File:Peterborough_(AU),_Port_Campbell_National_Park,_Worm_Bay_--_2019_--_0863.jpg" target="_blank" rel="noopener noreferrer">Dietmar Rabich</a>,
+      <a href="https://commons.wikimedia.org/wiki/File:Mountain_hut_Ciadinat_S%C3%ABlva.jpg" target="_blank" rel="noopener noreferrer">Wikimedia Commons (CC BY-SA)</a>.
     </footer>
   </main>
 
+  <script id="flight-data" type="application/json">{{ payload_json | safe }}</script>
   <script>
-    const OFFERS = {{ offers_json | safe }};
-    const CITY_PHOTOS = {{ city_photos_json | safe }};
-    const BAGGAGE_FEE = {{ lcc_baggage_estimate_twd }};
+    const PAYLOAD = JSON.parse(document.getElementById("flight-data").textContent || "{}");
+    const CITY_PHOTOS = PAYLOAD.city_photos || {};
+    const BAGGAGE_FEE = Number(PAYLOAD.baggage_fee ?? {{ lcc_baggage_estimate_twd }});
     const PAGE_SIZE = 40;
     const WEEKDAYS = ["日", "一", "二", "三", "四", "五", "六"];
     const STAR_STORAGE_KEY = "tw_flight_starred_v1";
+
+    function safeUrl(u) {
+      const s = String(u || "").trim();
+      return /^https?:\/\//i.test(s) ? s : "#";
+    }
+    function buildGoogleUrl(token) {
+      const s = String(token || "");
+      if (s.startsWith("tfs:")) {
+        return `https://www.google.com/travel/flights?tfs=${encodeURIComponent(s.slice(4))}&curr=TWD&hl=zh-TW`;
+      }
+      return safeUrl(s);
+    }
+    function buildSkyscannerUrl(origin, dest, depIso, retIso, directOnly) {
+      const depCode = depIso.replace(/-/g, "").slice(2);
+      const retCode = retIso.replace(/-/g, "").slice(2);
+      return `https://www.skyscanner.com.tw/transport/flights/${origin.toLowerCase()}/${dest.toLowerCase()}/${depCode}/${retCode}/?adults=1&adultsv2=1&cabinclass=economy&preferdirects=${directOnly ? "true" : "false"}&rtn=1`;
+    }
+    function buildTripcomUrl(origin, dest, depIso, retIso, directOnly) {
+      return `https://tw.trip.com/flights/showfarefirst?dcity=${origin.toLowerCase()}&acity=${dest.toLowerCase()}&ddate=${depIso}&rdate=${retIso}&triptype=rt&class=y&quantity=1&nonstoponly=${directOnly ? "on" : "off"}&curr=TWD`;
+    }
+
+    const _TRIPS = PAYLOAD.trips || [];
+    const _AIRLINES = PAYLOAD.airlines || [];
+    const OFFERS = (PAYLOAD.offers || []).map((r) => {
+      const t = _TRIPS[r[0]] || [];
+      const airlineName = _AIRLINES[r[1]] || "";
+      const minLccAirline = r[12] >= 0 ? (_AIRLINES[r[12]] || "") : "";
+      const flags = r[16] || 0;
+      const origin = t[0] || "";
+      const dest = t[1] || "";
+      const dep = t[3] || "";
+      const ret = t[4] || "";
+      const directOnly = Boolean(flags & 64);
+      return {
+        deal_key: `${origin}|${dest}|${dep}|${ret}|${airlineName}`,
+        origin,
+        dest,
+        dest_city_name: t[2] || "",
+        depart_date: dep,
+        return_date: ret,
+        total_days: t[5] || 0,
+        trip_category: t[6] || "weekday",
+        holiday_label: t[7] || "",
+        pto_days: t[8] || 0,
+        dest_holidays: t[9] || [],
+        booking_url: buildGoogleUrl(t[10]),
+        skyscanner_url: buildSkyscannerUrl(origin, dest, dep, ret, directOnly),
+        tripcom_url: buildTripcomUrl(origin, dest, dep, ret, directOnly),
+        airline_name: airlineName,
+        carrier_type: r[2] || "fsc",
+        depart_time: r[3] || "--:--",
+        arrival_time: r[4] || "--:--",
+        duration_minutes: r[5] || 0,
+        price: r[6] || 0,
+        bag_fee_added: r[7] || 0,
+        ref_bare: r[8] || 0,
+        ref_bag: r[9] || 0,
+        inv_bare: r[10] || 0,
+        inv_bag: r[11] || 0,
+        min_lcc_airline: minLccAirline,
+        tier_bag: r[13] || "none",
+        tier_bare: r[14] || "none",
+        single_day_drop_twd: r[15] || 0,
+        is_deal: Boolean(flags & 1),
+        is_below_threshold: Boolean(flags & 2),
+        is_red_eye: Boolean(flags & 4),
+        is_historical_low_90d: Boolean(flags & 8),
+        is_p5_90d: Boolean(flags & 16),
+        is_single_day_plunge: Boolean(flags & 32)
+      };
+    });
 
     let starredSet = new Set();
     try {
@@ -1022,7 +1171,7 @@ details.threshold-drawer .table-scroll { overflow-x: auto; }
 
     const state = {
       includeBaggage: true,
-      excludeRedEye: false,
+      excludeRedEye: Boolean(PAYLOAD.exclude_redeye),
       dealsOnly: true,
       invOnly: false,
       holidayOpen: false,
@@ -1044,6 +1193,7 @@ details.threshold-drawer .table-scroll { overflow-x: auto; }
 
     const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (m) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", "\"": "&quot;", "'": "&#39;" }[m]));
     const fmtDollar = (n) => n != null ? "$" + Number(n).toLocaleString("zh-TW") : "";
+    const fmtDuration = (m) => m > 0 ? `${Math.floor(m / 60)}h${String(m % 60).padStart(2, "0")}m` : "";
 
     function shortDate(iso) {
       const [y, m, d] = iso.split("-").map(Number);
@@ -1051,9 +1201,11 @@ details.threshold-drawer .table-scroll { overflow-x: auto; }
       return `${String(m).padStart(2, "0")}/${String(d).padStart(2, "0")}(${WEEKDAYS[dt.getDay()]})`;
     }
 
+    const TIER_RANK = { S: 0, A: 1, B: 2, none: 3 };
+
     function evalRow(o) {
-      const bagAdded = state.includeBaggage && o.carrier_type === "lcc";
-      const price = o.price + (bagAdded ? BAGGAGE_FEE : 0);
+      const bagAdded = state.includeBaggage && o.bag_fee_added > 0;
+      const price = o.price + (bagAdded ? o.bag_fee_added : 0);
       const refPrice = state.includeBaggage ? o.ref_bag : o.ref_bare;
       const saveAmt = refPrice > 0 ? Math.round(refPrice - price) : 0;
       const savePct = refPrice > 0 ? Math.round(((refPrice - price) / refPrice) * 100) : 0;
@@ -1061,29 +1213,17 @@ details.threshold-drawer .table-scroll { overflow-x: auto; }
       const foldLabel = foldNum < 95 ? (foldNum % 10 === 0 ? `${foldNum / 10}折` : `${foldNum}折`) : "";
 
       const invDiff = state.includeBaggage ? o.inv_bag : o.inv_bare;
-      const isInv = o.carrier_type === "fsc" && invDiff > 0;
+      const isInv = o.carrier_type === "fsc" && o.is_below_threshold && (
+        state.includeBaggage ? (o.inv_bare > 0 || o.inv_bag >= 1000) : (o.inv_bare > 0)
+      );
 
-      let tier = "none";
-      let tierRank = 3;
-      if (
-        savePct >= 35 ||
-        o.inv_bare > 0 ||
-        (o.is_deal && (o.is_historical_low_90d || o.is_p5_90d || o.is_single_day_plunge)) ||
-        (o.trip_category === "holiday" && o.pto_days <= 2 && (savePct >= 28 || invDiff >= 2000))
-      ) {
-        tier = "S";
-        tierRank = 0;
-      } else if (savePct >= 20 || invDiff >= 1000 || (o.is_deal && savePct >= 15)) {
-        tier = "A";
-        tierRank = 1;
-      } else if (o.is_deal && saveAmt > 0) {
-        tier = "B";
-        tierRank = 2;
-      }
+      // 嚴格採用後端單一真實來源評級（已受 is_below_threshold 價格天花板約束，絕不漂移）
+      const tier = state.includeBaggage ? o.tier_bag : o.tier_bare;
+      const tierRank = TIER_RANK[tier] ?? 3;
 
       return {
         o, price, bagAdded, refPrice, saveAmt, savePct, foldLabel,
-        invDiff, isInv, tier, tierRank, isValueDeal: tier !== "none"
+        invDiff, isInv, tier, tierRank, isValueDeal: o.is_deal && tier !== "none"
       };
     }
 
@@ -1113,6 +1253,12 @@ details.threshold-drawer .table-scroll { overflow-x: auto; }
 
     /* Smoked Glass Top-3 Panel */
     function renderHeroSteals(pool) {
+      const dealsPool = pool.filter((e) => e.isValueDeal);
+      const sourcePool = dealsPool.length ? dealsPool : pool;
+      const hasDeals = dealsPool.length > 0;
+      document.getElementById("hero-panel-title").textContent = hasDeals
+        ? "本期 3 張必搶神票"
+        : "暫無達標特價 · 參考最低價";
       document.getElementById("hero-mode-hint").textContent = state.includeBaggage
         ? `廉航含行李 +${BAGGAGE_FEE.toLocaleString("zh-TW")}`
         : "未含行李裸價";
@@ -1120,28 +1266,33 @@ details.threshold-drawer .table-scroll { overflow-x: auto; }
       const used = new Set();
       const picks = [];
 
-      const invPool = pool.filter((e) => e.isInv);
+      const invPool = sourcePool.filter((e) => e.isInv);
       if (invPool.length) {
         invPool.sort((a, b) => (Number(a.o.is_red_eye) - Number(b.o.is_red_eye)) || (b.invDiff - a.invDiff) || (a.price - b.price));
         const p = invPool[0];
-        picks.push({ tag: `傳航比廉航省 ${fmtDollar(p.invDiff)}`, ev: p, primary: true });
+        const target = p.o.min_lcc_airline || "廉航";
+        picks.push({ tag: `傳航比${target}省 ${fmtDollar(p.invDiff)}`, ev: p, primary: true });
         used.add(p.o.deal_key);
       }
 
-      const holPool = pool.filter((e) => !used.has(e.o.deal_key) && e.o.trip_category === "holiday" && e.o.pto_days <= 2);
+      const holPool = sourcePool.filter((e) => !used.has(e.o.deal_key) && e.o.trip_category === "holiday" && e.o.pto_days <= 2);
       if (holPool.length) {
-        holPool.sort((a, b) => (Number(a.o.is_red_eye) - Number(b.o.is_red_eye)) || (b.savePct - a.savePct) || (a.price - b.price));
+        holPool.sort((a, b) => (Number(a.o.is_red_eye) - Number(b.o.is_red_eye)) || (a.tierRank - b.tierRank) || (b.savePct - a.savePct) || (a.price - b.price));
         const p = holPool[0];
         const hShort = p.o.holiday_label.replace(/（\d+天）/, "");
         picks.push({ tag: `${hShort} 請 ${p.o.pto_days} 休 ${p.o.total_days}`, ev: p, primary: picks.length === 0 });
         used.add(p.o.deal_key);
       }
 
-      const cleanPool = pool.filter((e) => !used.has(e.o.deal_key) && !e.o.is_red_eye);
-      const rest = cleanPool.length ? cleanPool : pool.filter((e) => !used.has(e.o.deal_key));
+      const cleanPool = sourcePool.filter((e) => !used.has(e.o.deal_key) && !e.o.is_red_eye);
+      const rest = cleanPool.length ? cleanPool : sourcePool.filter((e) => !used.has(e.o.deal_key));
       if (rest.length) {
-        rest.sort((a, b) => (b.savePct - a.savePct) || (a.price - b.price));
-        picks.push({ tag: cleanPool.length ? "免紅眼破盤低價" : "全場最低", ev: rest[0], primary: picks.length === 0 });
+        rest.sort((a, b) => (a.tierRank - b.tierRank) || (b.savePct - a.savePct) || (a.price - b.price));
+        picks.push({
+          tag: hasDeals ? (cleanPool.length ? "免紅眼破盤低價" : "全場最低") : "本場參考最低",
+          ev: rest[0],
+          primary: picks.length === 0
+        });
       }
 
       document.getElementById("hero-grid").innerHTML = picks.map(({ tag, ev, primary }) => {
@@ -1159,10 +1310,10 @@ details.threshold-drawer .table-scroll { overflow-x: auto; }
               ${ev.saveAmt > 0 ? `<div class="gr-save">${ev.foldLabel} 省 ${fmtDollar(ev.saveAmt)}</div>` : ""}
             </div>
             <div class="gr-actions">
-              <a class="${btnCls}" href="${esc(o.booking_url)}" target="_blank" rel="noopener">Google 訂票</a>
+              <a class="${btnCls}" href="${esc(safeUrl(o.booking_url))}" target="_blank" rel="noopener noreferrer">Google 訂票</a>
               <div class="gr-compare">
-                <a class="gr-sub-link" href="${esc(o.skyscanner_url)}" target="_blank" rel="noopener">Skyscanner</a>
-                <a class="gr-sub-link" href="${esc(o.tripcom_url)}" target="_blank" rel="noopener">Trip.com</a>
+                <a class="gr-sub-link" href="${esc(safeUrl(o.skyscanner_url))}" target="_blank" rel="noopener noreferrer">Skyscanner</a>
+                <a class="gr-sub-link" href="${esc(safeUrl(o.tripcom_url))}" target="_blank" rel="noopener noreferrer">Trip.com</a>
               </div>
             </div>
           </article>
@@ -1186,10 +1337,10 @@ details.threshold-drawer .table-scroll { overflow-x: auto; }
 
       const strip = document.getElementById("city-strip");
       strip.innerHTML = cards.map(({ city, best }) => {
-        const ph = CITY_PHOTOS[city] || CITY_PHOTOS["大阪"];
+        const ph = CITY_PHOTOS[city] || CITY_PHOTOS["大阪"] || { url: "", alt: city };
         return `
           <button class="dc-card" type="button" data-city="${esc(city)}" aria-pressed="${state.city === city}">
-            <img src="${esc(ph.url)}" alt="${esc(ph.alt)}" loading="lazy" />
+            <img src="${esc(safeUrl(ph.url))}" alt="${esc(ph.alt)}" loading="lazy" onerror="this.parentElement.classList.add('img-err')" />
             <div class="dc-content">
               <div class="dc-city">${esc(city)}</div>
               <div class="dc-price">${fmtDollar(best.price)}</div>
@@ -1290,11 +1441,30 @@ details.threshold-drawer .table-scroll { overflow-x: auto; }
       btnMore.setAttribute("aria-expanded", String(opening));
     });
 
+    function updateMoreFiltersBadge() {
+      const count = [state.search, state.airline, state.carrier, state.origin, state.tierFilter].filter(Boolean).length;
+      const badge = document.getElementById("more-count-badge");
+      if (badge) badge.textContent = count > 0 ? ` · ${count}` : "";
+    }
+
+    function syncSortIndicators() {
+      document.querySelectorAll("button.sort-btn").forEach((b) => {
+        const ind = b.querySelector(".sort-ind");
+        if (ind) ind.textContent = b.dataset.sort === state.sortKey ? (state.sortDir === "asc" ? "↑" : "↓") : "";
+      });
+      const mobileSort = document.getElementById("mobile-sort");
+      if (mobileSort) {
+        const val = `${state.sortKey}:${state.sortDir}`;
+        if (Array.from(mobileSort.options).some((opt) => opt.value === val)) mobileSort.value = val;
+      }
+    }
+
     function bindInput(id, key) {
       const el = document.getElementById(id);
       el.addEventListener(el.tagName === "INPUT" ? "input" : "change", () => {
         state[key] = el.value.trim();
         state.page = 1;
+        updateMoreFiltersBadge();
         renderTableSection(getBasePool());
       });
     }
@@ -1316,7 +1486,12 @@ details.threshold-drawer .table-scroll { overflow-x: auto; }
       chipHol.setAttribute("aria-pressed", "false");
       chipLowPto.setAttribute("aria-pressed", "false");
       btnStarOnly.setAttribute("aria-pressed", "false");
+      document.querySelectorAll("#holiday-chips .w-chip").forEach((b) => {
+        b.setAttribute("aria-pressed", String(b.dataset.lw === ""));
+      });
       if (holDrawer) holDrawer.classList.add("hidden");
+      updateMoreFiltersBadge();
+      syncSortIndicators();
       renderAll();
     });
 
@@ -1325,12 +1500,23 @@ details.threshold-drawer .table-scroll { overflow-x: auto; }
         const key = btn.dataset.sort;
         if (state.sortKey === key) state.sortDir = state.sortDir === "asc" ? "desc" : "asc";
         else { state.sortKey = key; state.sortDir = "asc"; }
-        document.querySelectorAll("button.sort-btn .sort-ind").forEach((s) => (s.textContent = ""));
-        btn.querySelector(".sort-ind").textContent = state.sortDir === "asc" ? "↑" : "↓";
+        syncSortIndicators();
         state.page = 1;
         renderTableSection(getBasePool());
       });
     });
+
+    const mobileSortEl = document.getElementById("mobile-sort");
+    if (mobileSortEl) {
+      mobileSortEl.addEventListener("change", () => {
+        const [k, d] = mobileSortEl.value.split(":");
+        state.sortKey = k || "price";
+        state.sortDir = d || "asc";
+        syncSortIndicators();
+        state.page = 1;
+        renderTableSection(getBasePool());
+      });
+    }
 
     function updateStarCount() {
       const valid = new Set(OFFERS.map((o) => o.deal_key));
@@ -1428,15 +1614,21 @@ details.threshold-drawer .table-scroll { overflow-x: auto; }
         if (o.is_deal && o.is_historical_low_90d) flag = `<span class="w-mark-s">90天新低</span>`;
         else if (o.is_deal && o.is_single_day_plunge) flag = `<span class="w-mark-s">跳水 -${fmtDollar(o.single_day_drop_twd)}</span>`;
         else if (ev.tier === "S") flag = `<span class="w-mark-s">必搶</span>`;
-        else if (ev.isInv) flag = `<span class="w-mark-outline">倒贏廉航</span>`;
+        else if (ev.isInv) {
+          const invTarget = o.min_lcc_airline ? `比${esc(o.min_lcc_airline)}省 ${fmtDollar(ev.invDiff)}` : `倒贏廉航 ${fmtDollar(ev.invDiff)}`;
+          flag = `<span class="w-mark-outline">${invTarget}</span>`;
+        }
 
         const isExp = expandedGroups.has(gKey);
         const expandBtn = (!isChild && extraCount > 0)
-          ? `<div><button class="expand-btn" type="button" data-group="${esc(gKey)}">${isExp ? "收合日期" : `+${extraCount} 個日期`}</button></div>`
+          ? `<div><button class="expand-btn" type="button" data-group="${esc(gKey)}" aria-expanded="${isExp}">${isExp ? "收合日期" : `+${extraCount} 個日期`}</button></div>`
           : "";
 
         const destHol = o.dest_holidays.length ? ` (${esc(o.dest_holidays[0])})` : "";
         const timeMark = o.is_red_eye ? `<span class="w-mark-outline">紅眼</span>` : "";
+        const arrPart = o.arrival_time && o.arrival_time !== "--:--" ? `→${esc(o.arrival_time)}` : "";
+        const durPart = o.duration_minutes > 0 ? ` (${fmtDuration(o.duration_minutes)})` : "";
+        const ctypeZh = o.carrier_type === "lcc" ? "廉航" : (o.carrier_type === "fsc" ? "傳航" : "未分類");
         const saveSub = ev.refPrice > ev.price && ev.saveAmt > 0
           ? `<div class="cell-sub"><span class="price-strike">${fmtDollar(ev.refPrice)}</span><span class="save-strong">${ev.foldLabel} 省 ${fmtDollar(ev.saveAmt)}</span></div>`
           : (ev.bagAdded ? `<div class="cell-sub">含行李估</div>` : "");
@@ -1454,7 +1646,7 @@ details.threshold-drawer .table-scroll { overflow-x: auto; }
             </td>
             <td class="nowrap col-airline">
               <div class="cell-main">${esc(o.airline_name)}</div>
-              <div class="cell-sub">${o.carrier_type === "lcc" ? "廉航" : "傳航"} ${esc(o.depart_time)}${timeMark}</div>
+              <div class="cell-sub">${ctypeZh} 去程 ${esc(o.depart_time)}${arrPart}${durPart}${timeMark}</div>
             </td>
             <td class="nowrap col-dates">
               <div>${shortDate(o.depart_date)} ${shortDate(o.return_date)}</div>
@@ -1470,10 +1662,10 @@ details.threshold-drawer .table-scroll { overflow-x: auto; }
             </td>
             <td class="num-col col-actions">
               <div class="action-stack">
-                <a class="w-link" href="${esc(o.booking_url)}" target="_blank" rel="noopener">Google 訂票</a>
+                <a class="w-link" href="${esc(safeUrl(o.booking_url))}" target="_blank" rel="noopener noreferrer">Google 訂票</a>
                 <div class="compare-links">
-                  <a class="w-sub-link" href="${esc(o.skyscanner_url)}" target="_blank" rel="noopener">Skyscanner</a>
-                  <a class="w-sub-link" href="${esc(o.tripcom_url)}" target="_blank" rel="noopener">Trip.com</a>
+                  <a class="w-sub-link" href="${esc(safeUrl(o.skyscanner_url))}" target="_blank" rel="noopener noreferrer">Skyscanner</a>
+                  <a class="w-sub-link" href="${esc(safeUrl(o.tripcom_url))}" target="_blank" rel="noopener noreferrer">Trip.com</a>
                 </div>
               </div>
             </td>
@@ -1637,9 +1829,9 @@ def generate_reports(
     config: AppConfig | None = None,
     lcc_baggage_estimate_twd: int | None = None,
 ) -> tuple[Path, Path]:
-    """產出 Dusk 暮色攝影沉浸風格 HTML 報表與 Excel 相容 CSV，回傳 (html_path, csv_path)。"""
+    """產出 Dusk 暮色攝影沉浸風格輕量 HTML 報表（正規化 JSON、原子寫入、自動清理舊報表）與 Excel 相容 CSV。"""
     reports_dir.mkdir(parents=True, exist_ok=True)
-    ts = generated_at or datetime.now()
+    ts = generated_at or now_taipei()
     stamp = ts.strftime("%Y%m%d_%H%M%S")
 
     html_path = reports_dir / f"flight_report_{stamp}.html"
@@ -1652,32 +1844,11 @@ def generate_reports(
         if lcc_baggage_estimate_twd is not None
         else (config.general.lcc_baggage_estimate_twd if config else 2200)
     )
+    exclude_redeye = config.general.exclude_redeye if config else True
+    max_pto_days = config.general.max_pto_days if config else 3
+    keep_count = config.paths.reports_keep_count if config else 14
 
     airlines = sorted({e.offer.airline_name for e in analysis.evaluated_offers})
-
-    bare_cat_buckets: dict[tuple[str, str, str], list[int]] = defaultdict(list)
-    bare_city_buckets: dict[tuple[str, str], list[int]] = defaultdict(list)
-    bag_cat_buckets: dict[tuple[str, str], list[int]] = defaultdict(list)
-    bag_city_buckets: dict[str, list[int]] = defaultdict(list)
-    lcc_min_by_trip: dict[tuple[str, str, str], tuple[int, str]] = {}
-
-    for item in analysis.evaluated_offers:
-        city = item.offer.dest_city_name
-        cat = item.calendar_info.trip_category
-        ctype = item.offer.carrier_type
-        p = item.offer.price
-        eff_p = p + (baggage_fee if ctype == "lcc" else 0)
-
-        bare_cat_buckets[(city, cat, ctype)].append(p)
-        bare_city_buckets[(city, ctype)].append(p)
-        bag_cat_buckets[(city, cat)].append(eff_p)
-        bag_city_buckets[city].append(eff_p)
-
-        if ctype == "lcc":
-            tkey = (item.offer.dest_city_code, item.offer.depart_date.isoformat(), item.offer.return_date.isoformat())
-            prev = lcc_min_by_trip.get(tkey)
-            if prev is None or p < prev[0]:
-                lcc_min_by_trip[tkey] = (p, item.offer.airline_name)
 
     threshold_rows: list[dict[str, Any]] = []
     if config is not None:
@@ -1695,155 +1866,189 @@ def generate_reports(
                 }
             )
 
-    offers_payload = []
+    # 正規化雙表壓縮：大幅減少重複 URL 與冗長鍵名，讓報表體積縮減 ~90%
+    trip_index: dict[tuple[str, str, str, str, str], int] = {}
+    trips_table: list[list[Any]] = []
+    airline_index: dict[str, int] = {}
+    airlines_table: list[str] = []
+
+    def _get_airline_idx(name: str) -> int:
+        if not name:
+            return -1
+        idx = airline_index.get(name)
+        if idx is None:
+            idx = len(airlines_table)
+            airline_index[name] = idx
+            airlines_table.append(name)
+        return idx
+
+    compact_offers: list[list[Any]] = []
     for item in analysis.evaluated_offers:
-        city = item.offer.dest_city_name
-        cat = item.calendar_info.trip_category
-        ctype = item.offer.carrier_type
-        p = item.offer.price
-        eff_p = p + (baggage_fee if ctype == "lcc" else 0)
+        o = item.offer
+        cal = item.calendar_info
+        dep_iso = o.depart_date.isoformat()
+        ret_iso = o.return_date.isoformat()
+        t_key = (o.origin, o.dest, o.dest_city_name, dep_iso, ret_iso)
+        t_idx = trip_index.get(t_key)
+        if t_idx is None:
+            t_idx = len(trips_table)
+            trip_index[t_key] = t_idx
+            trips_table.append(
+                [
+                    o.origin,
+                    o.dest,
+                    o.dest_city_name,
+                    dep_iso,
+                    ret_iso,
+                    cal.total_days,
+                    cal.trip_category,
+                    cal.holiday_label,
+                    cal.pto_days,
+                    list(cal.dest_holidays),
+                    _extract_google_tfs_or_url(o.booking_url),
+                ]
+            )
 
-        bare_pool = bare_cat_buckets[(city, cat, ctype)]
-        if len(bare_pool) < 3:
-            bare_pool = bare_city_buckets[(city, ctype)]
-        ref_bare = float(statistics.median(bare_pool)) if bare_pool else float(p)
-        rank_bare = _compute_percentile_rank(bare_pool, p)
+        a_idx = _get_airline_idx(o.airline_name)
+        lcc_idx = _get_airline_idx(item.fsc_inversion_lcc_airline) if item.fsc_inversion_lcc_airline else -1
+        _, _, is_red_eye = classify_departure_slot(o.depart_time)
 
-        bag_pool = bag_cat_buckets[(city, cat)]
-        if len(bag_pool) < 3:
-            bag_pool = bag_city_buckets[city]
-        ref_bag = float(statistics.median(bag_pool)) if bag_pool else float(eff_p)
-        rank_bag = _compute_percentile_rank(bag_pool, eff_p)
+        flags = 0
+        if item.is_deal:
+            flags |= 1
+        if item.is_below_threshold:
+            flags |= 2
+        if is_red_eye:
+            flags |= 4
+        if item.is_historical_low_90d:
+            flags |= 8
+        if item.is_p5_90d:
+            flags |= 16
+        if item.is_single_day_plunge:
+            flags |= 32
+        if o.stops == 0:
+            flags |= 64
 
-        inv_bare = 0
-        inv_bag = 0
-        min_lcc_airline = ""
-        if ctype == "fsc":
-            tkey = (item.offer.dest_city_code, item.offer.depart_date.isoformat(), item.offer.return_date.isoformat())
-            lcc_hit = lcc_min_by_trip.get(tkey)
-            if lcc_hit is not None:
-                lcc_bare, min_lcc_airline = lcc_hit
-                inv_bare = max(0, lcc_bare - p)
-                inv_bag = max(0, (lcc_bare + baggage_fee) - p)
+        ref_bare = item.bare_ref_price or o.price
+        ref_bag = item.market_ref_price or item.effective_price or o.price
+        tier_bag = item.tier
+        tier_bare = item.tier_bare if item.tier_bare != "none" or not item.is_deal else item.tier
 
-        slot_key, slot_label, is_red_eye = classify_departure_slot(item.offer.depart_time)
-        offers_payload.append(
-            {
-                "deal_key": item.deal_key,
-                "is_deal": item.is_deal,
-                "origin": item.offer.origin,
-                "dest": item.offer.dest,
-                "dest_city_code": item.offer.dest_city_code,
-                "dest_city_name": city,
-                "airline_name": item.offer.airline_name,
-                "airline_code": item.offer.airline_code,
-                "carrier_type": ctype,
-                "carrier_type_zh": item.carrier_type_zh,
-                "depart_date": item.offer.depart_date.isoformat(),
-                "return_date": item.offer.return_date.isoformat(),
-                "total_days": item.calendar_info.total_days,
-                "trip_category": cat,
-                "holiday_label": item.calendar_info.holiday_label,
-                "pto_days": item.calendar_info.pto_days,
-                "depart_time": item.offer.depart_time,
-                "arrival_time": item.offer.arrival_time,
-                "slot_key": slot_key,
-                "slot_label": slot_label,
-                "is_red_eye": is_red_eye,
-                "duration_minutes": item.offer.duration_minutes,
-                "price": p,
-                "threshold_price": item.threshold_price,
-                "ref_bare": round(ref_bare),
-                "ref_bag": round(ref_bag),
-                "rank_bare": rank_bare,
-                "rank_bag": rank_bag,
-                "inv_bare": inv_bare,
-                "inv_bag": inv_bag,
-                "min_lcc_airline": min_lcc_airline,
-                "is_historical_low_90d": item.is_historical_low_90d,
-                "is_p5_90d": item.is_p5_90d,
-                "is_single_day_plunge": item.is_single_day_plunge,
-                "single_day_drop_twd": item.single_day_drop_twd,
-                "dest_holidays": item.calendar_info.dest_holidays,
-                "booking_url": item.offer.booking_url,
-                "skyscanner_url": item.offer.skyscanner_url,
-                "tripcom_url": item.offer.tripcom_url,
-            }
+        compact_offers.append(
+            [
+                t_idx,
+                a_idx,
+                o.carrier_type,
+                o.depart_time,
+                o.arrival_time,
+                o.duration_minutes,
+                o.price,
+                item.baggage_fee_added,
+                ref_bare,
+                ref_bag,
+                item.fsc_inversion_bare_diff,
+                item.fsc_inversion_diff,
+                lcc_idx,
+                tier_bag,
+                tier_bare,
+                item.single_day_drop_twd,
+                flags,
+            ]
         )
+
+    payload = {
+        "trips": trips_table,
+        "airlines": airlines_table,
+        "offers": compact_offers,
+        "city_photos": CITY_PHOTOS,
+        "baggage_fee": baggage_fee,
+        "exclude_redeye": exclude_redeye,
+        "max_pto_days": max_pto_days,
+    }
 
     rendered = _HTML_TEMPLATE.render(
         generated_at=ts.strftime("%Y-%m-%d %H:%M"),
-        hero_photo_url=HERO_PHOTO_URL,
+        hero_photo_url=_sanitize_url(HERO_PHOTO_URL),
         long_weekends=long_weekends,
         threshold_rows=threshold_rows,
         lcc_baggage_estimate_twd=baggage_fee,
+        exclude_redeye=exclude_redeye,
+        max_pto_days=max_pto_days,
         airlines=airlines,
         history_days=analysis.history_days_accumulated,
         total_snapshots=analysis.total_snapshots_in_db,
-        offers_json=_safe_json_for_script(offers_payload),
-        city_photos_json=_safe_json_for_script(CITY_PHOTOS),
+        payload_json=_safe_json_for_script(payload),
     )
-    html_path.write_text(rendered, encoding="utf-8")
-    shutil.copyfile(html_path, latest_html)
+    _atomic_write_text(html_path, rendered, encoding="utf-8")
+    _atomic_write_text(latest_html, rendered, encoding="utf-8")
 
-    with csv_path.open("w", encoding="utf-8-sig", newline="") as f:
-        writer = csv.writer(f)
-        writer.writerow(
+    csv_lines: list[list[Any]] = [
+        [
+            "是否達標特價",
+            "出發機場",
+            "目的地機場",
+            "目的地城市",
+            "航空公司",
+            "航空代碼",
+            "航空類型",
+            "出發日期",
+            "回程日期",
+            "總天數",
+            "假期分類",
+            "假期標籤",
+            "需請假天數",
+            "去程起飛",
+            "去程抵達",
+            "時段分類",
+            "飛行分鐘",
+            "含稅來回價(TWD)",
+            "含行李實付價(TWD)",
+            "門檻價(TWD)",
+            "低於門檻(TWD)",
+            "近30天均價",
+            "目的地當地假日",
+            "訂票連結",
+        ]
+    ]
+    for item in analysis.evaluated_offers:
+        _, slot_label, _ = classify_departure_slot(item.offer.depart_time)
+        csv_lines.append(
             [
-                "是否達標特價",
-                "出發機場",
-                "目的地機場",
-                "目的地城市",
-                "航空公司",
-                "航空代碼",
-                "航空類型",
-                "出發日期",
-                "回程日期",
-                "總天數",
-                "假期分類",
-                "假期標籤",
-                "需請假天數",
-                "去程起飛",
-                "去程抵達",
-                "時段分類",
-                "飛行分鐘",
-                "含稅來回價(TWD)",
-                "門檻價(TWD)",
-                "低於門檻(TWD)",
-                "近30天均價",
-                "目的地當地假日",
-                "訂票連結",
+                "是" if item.is_deal else "否",
+                item.offer.origin,
+                item.offer.dest,
+                item.offer.dest_city_name,
+                item.offer.airline_name,
+                item.offer.airline_code,
+                item.carrier_type_zh,
+                item.offer.depart_date.isoformat(),
+                item.offer.return_date.isoformat(),
+                item.calendar_info.total_days,
+                item.calendar_info.trip_category_zh,
+                item.calendar_info.holiday_label,
+                item.calendar_info.pto_days,
+                item.offer.depart_time,
+                item.offer.arrival_time,
+                slot_label,
+                item.offer.duration_minutes,
+                item.offer.price,
+                item.effective_price or item.offer.price,
+                item.threshold_price,
+                item.savings_vs_threshold,
+                round(item.avg_price_30d) if item.avg_price_30d else "",
+                "、".join(item.calendar_info.dest_holidays),
+                _sanitize_url(item.offer.booking_url),
             ]
         )
-        for item in analysis.evaluated_offers:
-            _, slot_label, _ = classify_departure_slot(item.offer.depart_time)
-            writer.writerow(
-                [
-                    "是" if item.is_deal else "否",
-                    item.offer.origin,
-                    item.offer.dest,
-                    item.offer.dest_city_name,
-                    item.offer.airline_name,
-                    item.offer.airline_code,
-                    item.carrier_type_zh,
-                    item.offer.depart_date.isoformat(),
-                    item.offer.return_date.isoformat(),
-                    item.calendar_info.total_days,
-                    item.calendar_info.trip_category_zh,
-                    item.calendar_info.holiday_label,
-                    item.calendar_info.pto_days,
-                    item.offer.depart_time,
-                    item.offer.arrival_time,
-                    slot_label,
-                    item.offer.duration_minutes,
-                    item.offer.price,
-                    item.threshold_price,
-                    item.savings_vs_threshold,
-                    round(item.avg_price_30d) if item.avg_price_30d else "",
-                    "、".join(item.calendar_info.dest_holidays),
-                    item.offer.booking_url,
-                ]
-            )
-    shutil.copyfile(csv_path, latest_csv)
 
+    import io
+
+    csv_buf = io.StringIO()
+    writer = csv.writer(csv_buf)
+    writer.writerows(csv_lines)
+    csv_text = csv_buf.getvalue()
+    _atomic_write_text(csv_path, csv_text, encoding="utf-8-sig")
+    _atomic_write_text(latest_csv, csv_text, encoding="utf-8-sig")
+
+    _prune_old_reports(reports_dir, keep_count=keep_count)
     return html_path, csv_path

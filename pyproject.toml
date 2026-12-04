@@ -1,3 +1,27 @@
+[project]
+name = "tw-flight-deals"
+version = "2.0.0"
+description = "台北（松山／桃園）直飛日韓機票特價監控與互動看板工具"
+requires-python = ">=3.11"
+dependencies = [
+    "fast-flights>=3.1.0",
+    "selectolax>=0.3.21",
+    "PyYAML>=6.0.1",
+    "python-dotenv>=1.0.1",
+    "holidays>=0.58",
+    "Jinja2>=3.1.4",
+]
+
+[project.optional-dependencies]
+dev = [
+    "pytest>=8.3.0",
+    "ruff>=0.6.0",
+]
+
 [tool.pytest.ini_options]
 pythonpath = ["."]
 testpaths = ["tests"]
+
+[tool.ruff]
+line-length = 120
+target-version = "py311"

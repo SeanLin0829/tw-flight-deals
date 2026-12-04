@@ -1,9 +1,10 @@
-"""Gmail SMTP 通知模組：Hallmark Dusk 風格一致化精簡卡片快報（Top 5／請假 ≤ 3 天）與無新神票簡短日報。"""
+"""Gmail SMTP 通知模組：Hallmark Dusk 風格響應式快報（Top 5／線上看板直達／僅標記實際寄出／系統異常告警）。"""
 
 from __future__ import annotations
 
 import logging
 import smtplib
+import time
 from collections import defaultdict
 from datetime import date, datetime
 from email import encoders
@@ -11,15 +12,26 @@ from email.mime.base import MIMEBase
 from email.mime.multipart import MIMEMultipart
 from email.mime.text import MIMEText
 from pathlib import Path
+from typing import Callable
 
-from jinja2 import Template
+from jinja2 import Environment, select_autoescape
 
 from src.analyzer import AnalysisResult, EvaluatedOffer
-from src.config_loader import AppConfig
+from src.clock import now_taipei
+from src.config_loader import AppConfig, parse_recipients
 
 logger = logging.getLogger(__name__)
 
+_JINJA_ENV = Environment(autoescape=select_autoescape(default=True, default_for_string=True))
 _WEEKDAYS_ZH = ("一", "二", "三", "四", "五", "六", "日")
+_MAX_EMAIL_HTML_BYTES = 92_000  # 低於 Gmail 102KB 截斷線
+
+
+def _sanitize_url(url: str) -> str:
+    cleaned = (url or "").strip()
+    if cleaned.startswith(("https://", "http://")):
+        return cleaned
+    return "#"
 
 
 def _fmt_short_date(d: date) -> str:
@@ -31,12 +43,18 @@ def _short_holiday(label: str) -> str:
     return label[:idx] if idx > 0 else label
 
 
+def _effective_price(item: EvaluatedOffer, baggage_fee: int) -> int:
+    if item.effective_price > 0:
+        return item.effective_price
+    return item.offer.price + (baggage_fee if item.offer.carrier_type == "lcc" else 0)
+
+
 def _deal_priority_key(d: EvaluatedOffer) -> tuple:
     """精選排序鍵：優先再降價／歷史新低／單日跳水 → 傳航倒贏 → S 級必搶 → 省下比例高 → 實付價低 → 請假少。"""
     is_redrop = "再降價" in d.notify_reason
     is_hist = d.is_historical_low_90d or d.is_single_day_plunge or d.is_p5_90d
     is_inv_bare = d.fsc_inversion_bare_diff > 0
-    is_inv_bag = d.fsc_inversion_diff > 0
+    is_inv_bag = d.fsc_inversion_diff >= 1000
     tier_order = {"S": 0, "A": 1, "B": 2, "none": 3}.get(d.tier, 3)
     eff = d.effective_price or d.offer.price
     thresh_ratio = d.savings_vs_threshold / max(1, d.threshold_price)
@@ -100,7 +118,7 @@ def _badge_style(tag: str) -> str:
         return "background:#991B1B;color:#FEF2F2;"
     if "90 天新低" in tag or "前 5%" in tag:
         return "background:#FEF3C7;color:#92400E;border:1px solid #F59E0B;"
-    if "傳航比廉航" in tag:
+    if "比" in tag and "省" in tag:
         return "background:#DCFCE7;color:#166534;border:1px solid #86EFAC;"
     if "S 級" in tag:
         return "background:#1B1D24;color:#E8B88A;"
@@ -108,9 +126,7 @@ def _badge_style(tag: str) -> str:
 
 
 def _build_card_vm(item: EvaluatedOffer, idx: int, baggage_fee: int) -> dict:
-    eff = item.effective_price if item.effective_price > 0 else (
-        item.offer.price + (baggage_fee if item.offer.carrier_type == "lcc" else 0)
-    )
+    eff = _effective_price(item, baggage_fee)
     bag_added = item.baggage_fee_added if item.effective_price > 0 else (
         baggage_fee if item.offer.carrier_type == "lcc" else 0
     )
@@ -120,6 +136,7 @@ def _build_card_vm(item: EvaluatedOffer, idx: int, baggage_fee: int) -> dict:
     if not tags and item.is_below_threshold:
         tags.append(f"低於門檻 ${item.savings_vs_threshold:,}")
 
+    arr_suffix = f"→{item.offer.arrival_time}" if item.offer.arrival_time and item.offer.arrival_time != "--:--" else ""
     return {
         "rank": idx + 1,
         "is_primary": idx == 0,
@@ -130,7 +147,7 @@ def _build_card_vm(item: EvaluatedOffer, idx: int, baggage_fee: int) -> dict:
         "carrier_zh": item.carrier_type_zh,
         "depart_str": _fmt_short_date(item.offer.depart_date),
         "return_str": _fmt_short_date(item.offer.return_date),
-        "depart_time": item.offer.depart_time,
+        "depart_time": f"{item.offer.depart_time}{arr_suffix}",
         "pto_days": item.calendar_info.pto_days,
         "total_days": item.calendar_info.total_days,
         "holiday_short": _short_holiday(item.calendar_info.holiday_label),
@@ -142,118 +159,283 @@ def _build_card_vm(item: EvaluatedOffer, idx: int, baggage_fee: int) -> dict:
         "save_pct": item.save_pct,
         "savings_vs_threshold": item.savings_vs_threshold,
         "notify_reason": item.notify_reason,
-        "booking_url": item.offer.booking_url,
-        "skyscanner_url": item.offer.skyscanner_url,
-        "tripcom_url": item.offer.tripcom_url,
+        "booking_url": _sanitize_url(item.offer.booking_url),
+        "skyscanner_url": _sanitize_url(item.offer.skyscanner_url),
+        "tripcom_url": _sanitize_url(item.offer.tripcom_url),
         "badges": [(t, _badge_style(t)) for t in tags[:3]],
     }
 
 
-_DUSK_DEAL_EMAIL_TEMPLATE = Template(
+_DUSK_DEAL_EMAIL_TEMPLATE = _JINJA_ENV.from_string(
     r"""<!DOCTYPE html>
 <html lang="zh-Hant">
-<head><meta charset="UTF-8" /></head>
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <meta name="x-apple-disable-message-reformatting" />
+  <meta name="color-scheme" content="light dark" />
+  <meta name="supported-color-schemes" content="light dark" />
+  <style>
+    @media only screen and (max-width: 520px) {
+      .card-table, .card-table tbody, .card-table tr, .card-table td { display: block !important; width: 100% !important; text-align: left !important; padding-right: 0 !important; }
+      .price-col { margin-top: 12px !important; padding-top: 10px !important; border-top: 1px solid #ECE8DF !important; }
+      .cta-btn { display: block !important; text-align: center !important; padding: 11px 16px !important; font-size: 13.5px !important; }
+    }
+    @media (prefers-color-scheme: dark) {
+      .dusk-header { background: #1B1D24 !important; color: #F7F5F0 !important; }
+    }
+  </style>
+</head>
 <body style="margin:0;padding:0;background:#ECEAE4;font-family:'Microsoft JhengHei','PingFang TC',Arial,sans-serif;color:#1C1917;-webkit-font-smoothing:antialiased;">
-  <div style="max-width:640px;margin:20px auto;background:#F5F3EE;border-radius:12px;overflow:hidden;border:1px solid #DDD8CE;">
-    <!-- Dusk Slate Header -->
-    <div style="background:#1B1D24;border-top:3px solid #E8B88A;padding:24px 24px 20px;color:#F7F5F0;">
-      <div style="font-size:11px;letter-spacing:1.4px;color:#E8B88A;font-weight:bold;text-transform:uppercase;margin-bottom:6px;">
-        TAIPEI → JP · KR FLIGHT BRIEF
-      </div>
-      <h1 style="margin:0 0 8px;font-size:21px;line-height:1.3;color:#F7F5F0;font-weight:700;">
-        本日必搶精選 Top {{ cards|length }}
-      </h1>
-      <p style="margin:0;font-size:12.5px;color:#B6BAC6;line-height:1.5;">
-        {{ sent_at }} ｜ 僅篩選請假 ≤ {{ max_pto_days }} 天 ｜ 廉航已計入 +${{ "{:,}".format(baggage_fee) }} 托運行李
-      </p>
-      {% if history_status_text %}
-      <div style="margin-top:10px;display:inline-block;padding:4px 10px;border-radius:999px;background:#262934;border:1px solid #3A3E4D;font-size:11.5px;color:#D6D9E2;">
-        {{ history_status_text }}
-      </div>
-      {% endif %}
-    </div>
+  <div style="display:none;max-height:0;overflow:hidden;opacity:0;mso-hide:all;">{{ preheader }}</div>
+  <table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="background:#ECEAE4;padding:16px 8px;">
+    <tr>
+      <td align="center">
+        <!--[if mso]><table role="presentation" width="640" cellpadding="0" cellspacing="0"><tr><td><![endif]-->
+        <div style="max-width:640px;margin:0 auto;background:#F5F3EE;border-radius:12px;overflow:hidden;border:1px solid #DDD8CE;text-align:left;">
+          <!-- Dusk Slate Header -->
+          <div class="dusk-header" style="background:#1B1D24;border-top:3px solid #E8B88A;padding:22px 22px 18px;color:#F7F5F0;">
+            <div style="font-size:11px;letter-spacing:1.4px;color:#E8B88A;font-weight:bold;text-transform:uppercase;margin-bottom:6px;">
+              TAIPEI → JP · KR FLIGHT BRIEF
+            </div>
+            <h1 style="margin:0 0 8px;font-size:20px;line-height:1.3;color:#F7F5F0;font-weight:700;">
+              本日必搶精選 Top {{ cards|length }}
+            </h1>
+            <p style="margin:0;font-size:12.5px;color:#B6BAC6;line-height:1.5;">
+              {{ sent_at }} ｜ 請假 ≤ {{ max_pto_days }} 天{% if exclude_redeye %} ｜ 已排除紅眼{% endif %} ｜ 廉航計入行李
+            </p>
+            {% if history_status_text %}
+            <div style="margin-top:10px;display:inline-block;padding:4px 10px;border-radius:999px;background:#262934;border:1px solid #3A3E4D;font-size:11.5px;color:#D6D9E2;">
+              {{ history_status_text }}
+            </div>
+            {% endif %}
+            {% if report_web_url %}
+            <div style="margin-top:14px;">
+              <a href="{{ report_web_url }}" style="display:inline-block;background:#E8B88A;color:#1B1D24;text-decoration:none;padding:9px 16px;border-radius:8px;font-size:13px;font-weight:700;">
+                開啟線上互動機票看板 →
+              </a>
+            </div>
+            {% endif %}
+          </div>
 
-    <!-- Bone-White Single-Column Dusk Cards -->
-    <div style="padding:18px 20px 10px;">
-      {% for c in cards %}
-      <div style="background:#FDFCFA;border:1px solid {% if c.is_primary %}#D9A77A{% else %}#E5E0D5{% endif %};border-radius:10px;padding:16px 18px;margin-bottom:12px;">
-        {% if c.badges %}
-        <div style="margin-bottom:10px;">
-          {% for b_text, b_style in c.badges %}
-          <span style="display:inline-block;padding:3px 9px;border-radius:999px;font-size:11px;font-weight:bold;margin-right:6px;margin-bottom:4px;{{ b_style }}">{{ b_text }}</span>
-          {% endfor %}
+          <!-- Bone-White Single-Column Dusk Cards -->
+          <div style="padding:16px 18px 10px;">
+            {% for c in cards %}
+            <div style="background:#FDFCFA;border:1px solid {% if c.is_primary %}#D9A77A{% else %}#E5E0D5{% endif %};border-radius:10px;padding:15px 16px;margin-bottom:12px;">
+              {% if c.badges %}
+              <div style="margin-bottom:10px;">
+                {% for b_text, b_style in c.badges %}
+                <span style="display:inline-block;padding:3px 9px;border-radius:999px;font-size:11px;font-weight:bold;margin-right:6px;margin-bottom:4px;{{ b_style }}">{{ b_text }}</span>
+                {% endfor %}
+              </div>
+              {% endif %}
+
+              <table role="presentation" class="card-table" style="width:100%;border-collapse:collapse;">
+                <tr>
+                  <td style="vertical-align:top;padding-right:12px;">
+                    <div style="font-size:16px;font-weight:700;color:#1B1D24;line-height:1.35;">
+                      {{ c.city }}
+                      <span style="font-size:13px;font-weight:500;color:#57534E;">{{ c.origin }} → {{ c.dest }}</span>
+                    </div>
+                    <div style="font-size:13px;color:#44403C;margin-top:3px;">
+                      <strong>{{ c.airline }}</strong>
+                      <span style="color:#78716C;">· {{ c.carrier_zh }} · 去程 {{ c.depart_time }}</span>
+                    </div>
+                    <div style="font-size:12.5px;color:#57534E;margin-top:6px;">
+                      {{ c.depart_str }} – {{ c.return_str }}
+                      <span style="display:inline-block;margin-left:4px;padding:1px 7px;border-radius:999px;font-size:11px;font-weight:bold;{% if c.trip_category == 'holiday' %}background:#FEF3C7;color:#92400E;{% else %}background:#EDE9E0;color:#44403C;{% endif %}">
+                        請 {{ c.pto_days }} 休 {{ c.total_days }} · {{ c.holiday_short }}
+                      </span>
+                    </div>
+                    {% if c.dest_holidays %}
+                    <div style="font-size:11.5px;color:#B91C1C;margin-top:5px;">
+                      提醒：遇當地假日（{{ c.dest_holidays | join("、") }}）
+                    </div>
+                    {% endif %}
+                  </td>
+
+                  <td class="price-col" style="vertical-align:top;text-align:right;white-space:nowrap;width:165px;">
+                    <div style="font-size:22px;font-weight:800;color:{% if c.is_primary %}#9A4D1C{% else %}#1B1D24{% endif %};line-height:1.15;">
+                      TWD {{ "{:,}".format(c.effective_price) }}
+                    </div>
+                    <div style="font-size:11px;color:#78716C;margin-top:3px;">
+                      {% if c.bag_added > 0 %}
+                        含行李實付（裸價 ${{ "{:,}".format(c.bare_price) }}）
+                      {% else %}
+                        已含免費托運行李
+                      {% endif %}
+                    </div>
+                    {% if c.save_pct >= 10 %}
+                    <div style="font-size:11.5px;color:#15803D;font-weight:bold;margin-top:3px;">
+                      比同級行情省 {{ c.save_pct }}%
+                    </div>
+                    {% elif c.savings_vs_threshold > 0 %}
+                    <div style="font-size:11.5px;color:#15803D;font-weight:bold;margin-top:3px;">
+                      低於門檻 ${{ "{:,}".format(c.savings_vs_threshold) }}
+                    </div>
+                    {% endif %}
+                    <div style="margin-top:10px;">
+                      <a class="cta-btn" href="{{ c.booking_url }}" style="display:inline-block;background:{% if c.is_primary %}#C26D3A{% else %}#1B1D24{% endif %};color:#FDFCFA;text-decoration:none;padding:9px 15px;border-radius:7px;font-size:12.5px;font-weight:bold;">
+                        Google 訂票
+                      </a>
+                    </div>
+                    <div style="margin-top:8px;font-size:11.5px;color:#78716C;">
+                      <a href="{{ c.skyscanner_url }}" style="color:#57534E;text-decoration:underline;margin-right:10px;">Skyscanner</a>
+                      <a href="{{ c.tripcom_url }}" style="color:#57534E;text-decoration:underline;">Trip.com</a>
+                    </div>
+                  </td>
+                </tr>
+              </table>
+            </div>
+            {% endfor %}
+
+            <!-- Footer CTA -->
+            <div style="margin:12px 0 8px;padding:13px 15px;background:#EDEAE2;border-radius:8px;font-size:12.5px;color:#44403C;line-height:1.6;">
+              {% if report_web_url %}
+              <strong>完整互動機票看板已同步更新</strong>：手機與電腦皆可直接點擊上方按鈕或 <a href="{{ report_web_url }}" style="color:#9A4D1C;font-weight:700;">開啟線上看板</a>，自由篩選所有日期與 3 個月價格走勢。
+              {% elif has_attachment %}
+              <strong>完整互動報表已隨信附上</strong>：下載附件（<code>.html</code>）以瀏覽器開啟即可互動篩選。
+              {% else %}
+              完整清單與 3 個月走勢圖請檢視 <code style="background:#FDFCFA;padding:2px 6px;border-radius:4px;color:#1B1D24;">reports/latest.html</code>。
+              {% endif %}
+            </div>
+            <p style="margin:8px 0 12px;font-size:11px;color:#78716C;line-height:1.5;">
+              註：票價擷取自 Google Flights 即時含稅來回價；純廉航已計入估計來回 20kg 托運行李 TWD {{ "{:,}".format(baggage_fee) }}（真航空／Air Premia 依含行李口徑試算），實際價格以訂票頁為準。
+            </p>
+          </div>
         </div>
-        {% endif %}
+        <!--[if mso]></td></tr></table><![endif]-->
+      </td>
+    </tr>
+  </table>
+</body>
+</html>
+"""
+)
 
-        <table role="presentation" style="width:100%;border-collapse:collapse;">
-          <tr>
-            <td style="vertical-align:top;padding-right:12px;">
-              <div style="font-size:16px;font-weight:700;color:#1B1D24;line-height:1.35;">
-                {{ c.city }}
-                <span style="font-size:13px;font-weight:500;color:#57534E;">{{ c.origin }} → {{ c.dest }}</span>
-              </div>
-              <div style="font-size:13px;color:#44403C;margin-top:3px;">
-                <strong>{{ c.airline }}</strong>
-                <span style="color:#78716C;">· {{ c.carrier_zh }} · {{ c.depart_time }} 起飛</span>
-              </div>
-              <div style="font-size:12.5px;color:#57534E;margin-top:6px;">
-                {{ c.depart_str }} – {{ c.return_str }}
-                <span style="display:inline-block;margin-left:4px;padding:1px 7px;border-radius:999px;font-size:11px;font-weight:bold;{% if c.trip_category == 'holiday' %}background:#FEF3C7;color:#92400E;{% else %}background:#EDE9E0;color:#44403C;{% endif %}">
-                  請 {{ c.pto_days }} 休 {{ c.total_days }} · {{ c.holiday_short }}
-                </span>
-              </div>
-              {% if c.dest_holidays %}
-              <div style="font-size:11.5px;color:#B91C1C;margin-top:5px;">
-                提醒：遇當地假日（{{ c.dest_holidays | join("、") }}）
-              </div>
+
+_DUSK_DAILY_DIGEST_TEMPLATE = _JINJA_ENV.from_string(
+    r"""<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <meta name="x-apple-disable-message-reformatting" />
+  <meta name="color-scheme" content="light dark" />
+  <meta name="supported-color-schemes" content="light dark" />
+  <style>
+    @media (prefers-color-scheme: dark) {
+      .dusk-header { background: #1B1D24 !important; color: #F7F5F0 !important; }
+    }
+  </style>
+</head>
+<body style="margin:0;padding:0;background:#ECEAE4;font-family:'Microsoft JhengHei','PingFang TC',Arial,sans-serif;color:#1C1917;-webkit-font-smoothing:antialiased;">
+  <div style="display:none;max-height:0;overflow:hidden;opacity:0;mso-hide:all;">{{ preheader }}</div>
+  <table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="background:#ECEAE4;padding:16px 8px;">
+    <tr>
+      <td align="center">
+        <!--[if mso]><table role="presentation" width="640" cellpadding="0" cellspacing="0"><tr><td><![endif]-->
+        <div style="max-width:640px;margin:0 auto;background:#F5F3EE;border-radius:12px;overflow:hidden;border:1px solid #DDD8CE;text-align:left;">
+          <div class="dusk-header" style="background:#1B1D24;border-top:3px solid #E8B88A;padding:22px 22px 18px;color:#F7F5F0;">
+            <div style="font-size:11px;letter-spacing:1.4px;color:#E8B88A;font-weight:bold;text-transform:uppercase;margin-bottom:6px;">
+              TAIPEI → JP · KR DAILY DIGEST
+            </div>
+            <h1 style="margin:0 0 6px;font-size:20px;line-height:1.3;color:#F7F5F0;font-weight:700;">
+              今日票價日報｜暫無新破盤神票
+            </h1>
+            <p style="margin:0;font-size:12.5px;color:#B6BAC6;line-height:1.5;">
+              {{ sent_at }} ｜ 請假 ≤ {{ max_pto_days }} 天{% if exclude_redeye %} ｜ 已排除紅眼{% endif %}
+            </p>
+            {% if history_status_text %}
+            <div style="margin-top:10px;display:inline-block;padding:4px 10px;border-radius:999px;background:#262934;border:1px solid #3A3E4D;font-size:11.5px;color:#D6D9E2;">
+              {{ history_status_text }}
+            </div>
+            {% endif %}
+            {% if report_web_url %}
+            <div style="margin-top:14px;">
+              <a href="{{ report_web_url }}" style="display:inline-block;background:#E8B88A;color:#1B1D24;text-decoration:none;padding:9px 16px;border-radius:8px;font-size:13px;font-weight:700;">
+                開啟線上互動機票看板 →
+              </a>
+            </div>
+            {% endif %}
+          </div>
+
+          <div style="padding:16px 18px 14px;">
+            <div style="background:#FDFCFA;border:1px solid #E5E0D5;border-radius:10px;padding:13px 15px;margin-bottom:14px;font-size:13px;color:#44403C;line-height:1.6;">
+              本次掃描未出現新的 <strong>S 級必搶</strong>、<strong>傳航倒贏</strong>、<strong>歷史新低</strong> 或 <strong>再降 ≥ ${{ "{:,}".format(renotify_drop_twd) }}</strong> 的航班。以下為各城市目前最低實付參考價（點擊價格直達 Google 訂票）：
+            </div>
+
+            <div style="background:#FDFCFA;border:1px solid #E5E0D5;border-radius:10px;overflow:hidden;">
+              <table role="presentation" style="width:100%;border-collapse:collapse;font-size:12.5px;">
+                <tbody>
+                  {% for r in rows %}
+                  <tr>
+                    <td style="padding:11px 12px;border-top:{% if loop.first %}0{% else %}1px solid #ECE8DF{% endif %};color:#44403C;">
+                      <div style="font-size:14px;font-weight:700;color:#1B1D24;">
+                        {{ r.city }}
+                        <span style="font-size:12px;font-weight:500;color:#78716C;">· {{ r.airline }} ({{ r.carrier_zh }})</span>
+                      </div>
+                      <div style="font-size:11.5px;color:#78716C;margin-top:3px;">
+                        {{ r.depart_str }} – {{ r.return_str }} ｜ 請 {{ r.pto_days }} 休 {{ r.total_days }}
+                      </div>
+                    </td>
+                    <td style="padding:11px 12px;border-top:{% if loop.first %}0{% else %}1px solid #ECE8DF{% endif %};text-align:right;white-space:nowrap;vertical-align:middle;">
+                      <a href="{{ r.booking_url }}" style="display:inline-block;background:#EDE9E0;color:#1B1D24;font-weight:800;text-decoration:none;font-size:13.5px;padding:6px 10px;border-radius:6px;">
+                        TWD {{ "{:,}".format(r.effective_price) }} ›
+                      </a>
+                      <div style="margin-top:4px;font-size:11px;">
+                        <a href="{{ r.skyscanner_url }}" style="color:#78716C;text-decoration:underline;margin-right:8px;">Skyscanner</a>
+                        <a href="{{ r.tripcom_url }}" style="color:#78716C;text-decoration:underline;">Trip.com</a>
+                      </div>
+                    </td>
+                  </tr>
+                  {% endfor %}
+                </tbody>
+              </table>
+            </div>
+
+            <div style="margin:14px 0 8px;padding:11px 14px;background:#EDEAE2;border-radius:8px;font-size:12px;color:#44403C;line-height:1.6;">
+              {% if report_web_url %}
+              想依連假或航空公司細篩？直接 <a href="{{ report_web_url }}" style="color:#9A4D1C;font-weight:700;">開啟線上互動機票看板</a>。
+              {% elif has_attachment %}
+              完整互動報表已隨信附上（下載 <code>.html</code> 附件以瀏覽器開啟）。
+              {% else %}
+              完整清單與 3 個月走勢圖請開啟 <code style="background:#FDFCFA;padding:2px 6px;border-radius:4px;color:#1B1D24;">reports/latest.html</code>。
               {% endif %}
-            </td>
+            </div>
+          </div>
+        </div>
+        <!--[if mso]></td></tr></table><![endif]-->
+      </td>
+    </tr>
+  </table>
+</body>
+</html>
+"""
+)
 
-            <td style="vertical-align:top;text-align:right;white-space:nowrap;width:155px;">
-              <div style="font-size:22px;font-weight:800;color:{% if c.is_primary %}#9A4D1C{% else %}#1B1D24{% endif %};line-height:1.15;">
-                TWD {{ "{:,}".format(c.effective_price) }}
-              </div>
-              <div style="font-size:11px;color:#78716C;margin-top:3px;">
-                {% if c.bag_added > 0 %}
-                  含行李實付（裸價 ${{ "{:,}".format(c.bare_price) }}）
-                {% else %}
-                  傳統航空含托運行李
-                {% endif %}
-              </div>
-              {% if c.save_pct >= 10 %}
-              <div style="font-size:11.5px;color:#15803D;font-weight:bold;margin-top:3px;">
-                比行情省 {{ c.save_pct }}%
-              </div>
-              {% elif c.savings_vs_threshold > 0 %}
-              <div style="font-size:11.5px;color:#15803D;font-weight:bold;margin-top:3px;">
-                低於門檻 ${{ "{:,}".format(c.savings_vs_threshold) }}
-              </div>
-              {% endif %}
-              <div style="margin-top:10px;">
-                <a href="{{ c.booking_url }}" style="display:inline-block;background:{% if c.is_primary %}#C26D3A{% else %}#1B1D24{% endif %};color:#FDFCFA;text-decoration:none;padding:7px 14px;border-radius:7px;font-size:12px;font-weight:bold;">
-                  Google 訂票
-                </a>
-              </div>
-              <div style="margin-top:6px;font-size:11px;color:#78716C;">
-                <a href="{{ c.skyscanner_url }}" style="color:#57534E;text-decoration:underline;margin-right:8px;">Skyscanner</a>
-                <a href="{{ c.tripcom_url }}" style="color:#57534E;text-decoration:underline;">Trip.com</a>
-              </div>
-            </td>
-          </tr>
-        </table>
-      </div>
-      {% endfor %}
 
-      <!-- Subtle Footer -->
-      <div style="margin:12px 0 8px;padding:12px 14px;background:#EDEAE2;border-radius:8px;font-size:12px;color:#44403C;line-height:1.6;">
-        {% if has_attachment %}
-        <strong>完整互動報表已隨信附上</strong>：下載本信附件（<code>.html</code>）並用瀏覽器開啟，即可完整篩選所有日期、排除紅眼與檢視 3 個月價格走勢圖（本機亦同步存於 <code style="background:#FDFCFA;padding:2px 6px;border-radius:4px;color:#1B1D24;">reports/latest.html</code>）。
-        {% else %}
-        想篩選所有日期、排除紅眼班次或查看 3 個月走勢圖，請開啟本機互動報表：<code style="background:#FDFCFA;padding:2px 6px;border-radius:4px;color:#1B1D24;">reports/latest.html</code>
-        {% endif %}
-      </div>
-      <p style="margin:8px 0 12px;font-size:11px;color:#78716C;line-height:1.5;">
-        註：票價擷取自 Google Flights 即時含稅來回價；廉航實付價已計入估計來回 20kg 托運行李 TWD {{ "{:,}".format(baggage_fee) }}，實際餘位與價格以航空公司／訂票頁為準。
+_DUSK_ERROR_ALERT_TEMPLATE = _JINJA_ENV.from_string(
+    r"""<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+</head>
+<body style="margin:0;padding:16px 8px;background:#ECEAE4;font-family:'Microsoft JhengHei','PingFang TC',Arial,sans-serif;color:#1C1917;">
+  <div style="max-width:600px;margin:0 auto;background:#F5F3EE;border-radius:12px;overflow:hidden;border:1px solid #DDD8CE;">
+    <div style="background:#7F1D1D;border-top:3px solid #FCA5A5;padding:20px 22px;color:#FEF2F2;">
+      <div style="font-size:11px;letter-spacing:1.2px;color:#FECACA;font-weight:bold;">SYSTEM HEALTH ALERT</div>
+      <h1 style="margin:6px 0 0;font-size:19px;">{{ title }}</h1>
+    </div>
+    <div style="padding:18px 22px;font-size:13.5px;line-height:1.65;color:#1C1917;">
+      <p style="margin:0 0 10px;"><strong>摘要：</strong>{{ summary }}</p>
+      <p style="margin:0 0 12px;font-size:12px;color:#57534E;">時間：{{ sent_at }}</p>
+      {% if details %}
+      <pre style="background:#FDFCFA;border:1px solid #E5E0D5;border-radius:8px;padding:12px;font-size:12px;white-space:pre-wrap;overflow-x:auto;color:#44403C;">{{ details }}</pre>
+      {% endif %}
+      <p style="margin:12px 0 0;font-size:12px;color:#57534E;">
+        本次系統已保護既有 <code>reports/latest.html</code> 不被空白資料覆蓋，請檢查 GitHub Actions 執行日誌確認是否遭遇 Google 限流或格式變動。
       </p>
     </div>
   </div>
@@ -263,83 +445,24 @@ _DUSK_DEAL_EMAIL_TEMPLATE = Template(
 )
 
 
-_DUSK_DAILY_DIGEST_TEMPLATE = Template(
+_DUSK_TEST_EMAIL_TEMPLATE = _JINJA_ENV.from_string(
     r"""<!DOCTYPE html>
 <html lang="zh-Hant">
-<head><meta charset="UTF-8" /></head>
-<body style="margin:0;padding:0;background:#ECEAE4;font-family:'Microsoft JhengHei','PingFang TC',Arial,sans-serif;color:#1C1917;-webkit-font-smoothing:antialiased;">
-  <div style="max-width:640px;margin:20px auto;background:#F5F3EE;border-radius:12px;overflow:hidden;border:1px solid #DDD8CE;">
-    <!-- Dusk Slate Header -->
-    <div style="background:#1B1D24;border-top:3px solid #E8B88A;padding:22px 24px 18px;color:#F7F5F0;">
-      <div style="font-size:11px;letter-spacing:1.4px;color:#E8B88A;font-weight:bold;text-transform:uppercase;margin-bottom:6px;">
-        TAIPEI → JP · KR DAILY DIGEST
-      </div>
-      <h1 style="margin:0 0 6px;font-size:20px;line-height:1.3;color:#F7F5F0;font-weight:700;">
-        今日票價日報｜暫無新破盤神票
-      </h1>
-      <p style="margin:0;font-size:12.5px;color:#B6BAC6;line-height:1.5;">
-        {{ sent_at }} ｜ 已完成請假 ≤ {{ max_pto_days }} 天全航線巡檢 ｜ 廉航已計入 +${{ "{:,}".format(baggage_fee) }} 行李
-      </p>
-      {% if history_status_text %}
-      <div style="margin-top:10px;display:inline-block;padding:4px 10px;border-radius:999px;background:#262934;border:1px solid #3A3E4D;font-size:11.5px;color:#D6D9E2;">
-        {{ history_status_text }}
-      </div>
-      {% endif %}
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+</head>
+<body style="margin:0;padding:16px 8px;background:#ECEAE4;font-family:'Microsoft JhengHei','PingFang TC',Arial,sans-serif;color:#1C1917;">
+  <div style="max-width:560px;margin:0 auto;background:#F5F3EE;border-radius:12px;overflow:hidden;border:1px solid #DDD8CE;">
+    <div style="background:#1B1D24;border-top:3px solid #E8B88A;padding:20px 24px;color:#F7F5F0;">
+      <h2 style="margin:0;color:#E8B88A;font-size:18px;">Gmail 通知連線測試成功</h2>
     </div>
-
-    <div style="padding:18px 20px 14px;">
-      <div style="background:#FDFCFA;border:1px solid #E5E0D5;border-radius:10px;padding:14px 16px;margin-bottom:14px;font-size:13px;color:#44403C;line-height:1.6;">
-        本次掃描未出現新的 <strong>S 級必搶</strong>、<strong>傳航倒贏</strong>、<strong>歷史新低</strong> 或 <strong>再降 ≥ ${{ "{:,}".format(renotify_drop_twd) }}</strong> 的航班。以下為各城市目前最低參考價（實付含行李）：
-      </div>
-
-      <div style="background:#FDFCFA;border:1px solid #E5E0D5;border-radius:10px;overflow:hidden;">
-        <table style="width:100%;border-collapse:collapse;font-size:12.5px;">
-          <thead>
-            <tr style="background:#EDEAE2;color:#44403C;text-align:left;">
-              <th style="padding:9px 12px;font-weight:700;">城市</th>
-              <th style="padding:9px 8px;font-weight:700;">最低航班與日期</th>
-              <th style="padding:9px 8px;font-weight:700;">請假</th>
-              <th style="padding:9px 12px;text-align:right;font-weight:700;">實付最低價</th>
-            </tr>
-          </thead>
-          <tbody>
-            {% for r in rows %}
-            <tr>
-              <td style="padding:10px 12px;border-top:1px solid #ECE8DF;font-weight:700;color:#1B1D24;white-space:nowrap;">
-                {{ r.city }}
-              </td>
-              <td style="padding:10px 8px;border-top:1px solid #ECE8DF;color:#44403C;">
-                <strong>{{ r.airline }}</strong> <span style="color:#78716C;">({{ r.carrier_zh }})</span><br/>
-                <span style="font-size:11.5px;color:#78716C;">{{ r.depart_str }} – {{ r.return_str }}</span>
-              </td>
-              <td style="padding:10px 8px;border-top:1px solid #ECE8DF;color:#57534E;white-space:nowrap;">
-                請 {{ r.pto_days }} 休 {{ r.total_days }}
-              </td>
-              <td style="padding:10px 12px;border-top:1px solid #ECE8DF;text-align:right;white-space:nowrap;">
-                <a href="{{ r.booking_url }}" style="color:#1B1D24;font-weight:800;text-decoration:none;font-size:14px;">
-                  TWD {{ "{:,}".format(r.effective_price) }}
-                </a>
-                <div style="margin-top:3px;font-size:11px;">
-                  <a href="{{ r.skyscanner_url }}" style="color:#78716C;text-decoration:underline;margin-right:6px;">Skyscanner</a>
-                  <a href="{{ r.tripcom_url }}" style="color:#78716C;text-decoration:underline;">Trip.com</a>
-                </div>
-              </td>
-            </tr>
-            {% endfor %}
-          </tbody>
-        </table>
-      </div>
-
-      <div style="margin:14px 0 8px;padding:11px 14px;background:#EDEAE2;border-radius:8px;font-size:12px;color:#44403C;line-height:1.6;">
-        {% if has_attachment %}
-        <strong>完整互動報表已隨信附上</strong>：下載本信附件（<code>.html</code>）用瀏覽器開啟即可瀏覽完整清單與 3 個月走勢圖（本機亦存於 <code style="background:#FDFCFA;padding:2px 6px;border-radius:4px;color:#1B1D24;">reports/latest.html</code>）。
-        {% else %}
-        完整清單與 3 個月價格走勢圖請開啟本機報表：<code style="background:#FDFCFA;padding:2px 6px;border-radius:4px;color:#1B1D24;">reports/latest.html</code>
-        {% endif %}
-      </div>
-      <p style="margin:6px 0 4px;font-size:11px;color:#78716C;">
-        註：系統持續為您每日累積私人歷史票價庫，一旦出現新神票或顯著降價將立刻切換為「必搶快報」呈現。
-      </p>
+    <div style="padding:18px 24px;color:#1C1917;font-size:13.5px;line-height:1.6;">
+      <p style="margin:0 0 8px;">您的台北出發日韓便宜機票監控工具已可正常透過 Gmail 寄出 Dusk 風格快報、每日日報與系統異常告警。</p>
+      {% if report_web_url %}
+      <p style="margin:10px 0;"><a href="{{ report_web_url }}" style="color:#9A4D1C;font-weight:700;">測試開啟線上互動看板 →</a></p>
+      {% endif %}
+      <p style="margin:0;color:#78716C;font-size:12px;">測試時間：{{ sent_at }}</p>
     </div>
   </div>
 </body>
@@ -366,26 +489,47 @@ def _format_history_status(
 def render_deal_email_html(
     deals: list[EvaluatedOffer],
     sent_at: datetime | None = None,
-    total_deals_count: int | None = None,  # 保留參數相容性，刻意不在文案中顯示製造焦慮的總筆數
+    total_deals_count: int | None = None,
     *,
     baggage_fee: int = 2200,
     max_pto_days: int = 3,
+    exclude_redeye: bool = True,
     history_days: int = 0,
     total_snapshots: int = 0,
     history_min_days: int = 7,
     has_attachment: bool = False,
+    report_web_url: str = "",
 ) -> str:
-    """渲染 Hallmark Dusk 風格一致化的精簡卡片式必搶快報 HTML（100% Gmail 相容）。"""
+    """渲染 Hallmark Dusk 風格一致化的響應式必搶快報 HTML（內建 92KB Gmail 防截斷保護）。"""
     _ = total_deals_count
-    cards = [_build_card_vm(item, idx, baggage_fee) for idx, item in enumerate(deals)]
-    return _DUSK_DEAL_EMAIL_TEMPLATE.render(
-        cards=cards,
-        sent_at=(sent_at or datetime.now()).strftime("%Y-%m-%d %H:%M"),
-        baggage_fee=baggage_fee,
-        max_pto_days=max_pto_days,
-        history_status_text=_format_history_status(history_days, total_snapshots, history_min_days),
-        has_attachment=has_attachment,
-    )
+    web_url = _sanitize_url(report_web_url) if report_web_url else ""
+    if web_url == "#":
+        web_url = ""
+
+    ts_str = (sent_at or now_taipei()).strftime("%Y-%m-%d %H:%M")
+    hist_text = _format_history_status(history_days, total_snapshots, history_min_days)
+    all_cards = [_build_card_vm(item, idx, baggage_fee) for idx, item in enumerate(deals)]
+
+    # Gmail 102KB 防截斷熔斷：若卡片過多使 HTML 超過 92KB，自動收斂卡片數
+    cards = list(all_cards)
+    while True:
+        preheader = " ｜ ".join(
+            f"{c['city']} {c['airline']} TWD {c['effective_price']:,}" for c in cards[:2]
+        )
+        rendered = _DUSK_DEAL_EMAIL_TEMPLATE.render(
+            cards=cards,
+            preheader=preheader,
+            sent_at=ts_str,
+            baggage_fee=baggage_fee,
+            max_pto_days=max_pto_days,
+            exclude_redeye=exclude_redeye,
+            history_status_text=hist_text,
+            has_attachment=has_attachment,
+            report_web_url=web_url,
+        )
+        if len(rendered.encode("utf-8")) <= _MAX_EMAIL_HTML_BYTES or len(cards) <= 1:
+            return rendered
+        cards.pop()
 
 
 def render_daily_digest_email_html(
@@ -394,22 +538,32 @@ def render_daily_digest_email_html(
     *,
     baggage_fee: int = 2200,
     max_pto_days: int = 3,
+    exclude_redeye: bool = True,
     renotify_drop_twd: int = 500,
     history_days: int = 0,
     total_snapshots: int = 0,
     history_min_days: int = 7,
     has_attachment: bool = False,
+    report_web_url: str = "",
 ) -> str:
     """渲染無新神票時的 Dusk 風格簡短日報 HTML（7 城市最新底價總覽）。"""
+    web_url = _sanitize_url(report_web_url) if report_web_url else ""
+    if web_url == "#":
+        web_url = ""
+
     rows = [_build_card_vm(item, idx, baggage_fee) for idx, item in enumerate(city_floors)]
+    preheader = " ｜ ".join(f"{r['city']} ${r['effective_price']:,}" for r in rows[:3])
     return _DUSK_DAILY_DIGEST_TEMPLATE.render(
         rows=rows,
-        sent_at=(sent_at or datetime.now()).strftime("%Y-%m-%d %H:%M"),
+        preheader=preheader,
+        sent_at=(sent_at or now_taipei()).strftime("%Y-%m-%d %H:%M"),
         baggage_fee=baggage_fee,
         max_pto_days=max_pto_days,
+        exclude_redeye=exclude_redeye,
         renotify_drop_twd=renotify_drop_twd,
         history_status_text=_format_history_status(history_days, total_snapshots, history_min_days),
         has_attachment=has_attachment,
+        report_web_url=web_url,
     )
 
 
@@ -419,7 +573,7 @@ def _resolve_html_attachment(config: AppConfig, html_report_path: Path | None) -
     path = Path(html_report_path)
     if not path.is_file():
         return None, None
-    filename = f"tw_flight_deals_{datetime.now().strftime('%Y%m%d_%H%M')}.html"
+    filename = f"tw_flight_deals_{now_taipei().strftime('%Y%m%d_%H%M')}.html"
     return path, filename
 
 
@@ -430,17 +584,17 @@ def send_deal_alert_email(
     history_days: int = 0,
     total_snapshots: int = 0,
     html_report_path: Path | None = None,
-) -> bool:
-    """寄出 Dusk 精簡卡片式必搶快報（請假 ≤ 3 天、Top 5、每城 1 筆，並可附完整 HTML 報表）。"""
+) -> list[EvaluatedOffer]:
+    """寄出 Dusk 必搶快報，並回傳實際出現在信件內的 featured 清單（供精準標記 alert_history）。"""
     if not deals:
-        return False
+        return []
 
     if not config.email.is_configured:
         logger.warning(
-            "發現 %d 筆必搶機票，但尚未在 .env 設定有效的 Gmail 寄信憑證，略過寄信。",
+            "發現 %d 筆必搶機票，但尚未設定有效的 Gmail 寄信憑證，略過寄信。",
             len(deals),
         )
-        return False
+        return []
 
     featured = select_top_deals_for_email(
         deals,
@@ -449,50 +603,51 @@ def send_deal_alert_email(
         max_pto_days=config.alerts.email_max_pto_days,
     )
     if not featured:
-        return False
+        return []
 
     attach_path, attach_name = _resolve_html_attachment(config, html_report_path)
     baggage_fee = config.general.lcc_baggage_estimate_twd
     lead = featured[0]
-    lead_eff = lead.effective_price or (
-        lead.offer.price + (baggage_fee if lead.offer.carrier_type == "lcc" else 0)
-    )
-    lead_note = "（比廉航便宜）" if lead.fsc_inversion_diff > 0 else "起"
+    lead_eff = _effective_price(lead, baggage_fee)
+    lead_note = "(贏廉航)" if (lead.fsc_inversion_bare_diff > 0 or lead.fsc_inversion_diff >= 1000) else ""
     subject = (
         f"{config.alerts.email_subject_prefix} "
-        f"本日必搶 {len(featured)} 筆（請假 ≤ {config.alerts.email_max_pto_days} 天）｜"
-        f"{lead.offer.dest_city_name} {lead.offer.airline_name} 實付 TWD {lead_eff:,} {lead_note}"
+        f"{lead.offer.dest_city_name}{lead.offer.airline_name} ${lead_eff:,}{lead_note}"
+        f" 等{len(featured)}筆｜請≤{config.alerts.email_max_pto_days}天"
     ).strip()
 
     html_body = render_deal_email_html(
         featured,
         baggage_fee=baggage_fee,
         max_pto_days=config.alerts.email_max_pto_days,
+        exclude_redeye=config.general.exclude_redeye,
         history_days=history_days,
         total_snapshots=total_snapshots,
         history_min_days=config.alerts.history_min_days,
         has_attachment=attach_path is not None,
+        report_web_url=config.alerts.report_web_url,
     )
 
     plain_lines = [
-        f"台北出發日韓必搶機票精選 Top {len(featured)}（請假 ≤ {config.alerts.email_max_pto_days} 天，廉航已含 +${baggage_fee:,} 行李）：",
+        f"台北出發日韓必搶機票精選 Top {len(featured)}（請假 ≤ {config.alerts.email_max_pto_days} 天）：",
         "",
     ]
     for d in featured:
-        eff = d.effective_price or (d.offer.price + (baggage_fee if d.offer.carrier_type == "lcc" else 0))
+        eff = _effective_price(d, baggage_fee)
         tags_str = f" [{' / '.join(d.highlight_tags[:2])}]" if d.highlight_tags else ""
         plain_lines.append(
             f"- {d.offer.dest_city_name} ({d.offer.origin}->{d.offer.dest}) {d.offer.airline_name}{tags_str} "
             f"| {d.offer.depart_date}~{d.offer.return_date} (請{d.calendar_info.pto_days}休{d.calendar_info.total_days}) "
-            f"| 實付 TWD {eff:,} | {d.offer.booking_url}"
+            f"| 實付 TWD {eff:,}"
         )
+        plain_lines.append(f"  訂票：{_sanitize_url(d.offer.booking_url)}")
     plain_lines.append("")
-    if attach_path is not None:
-        plain_lines.append("完整互動式報表已隨信附上（下載附件 .html 後用瀏覽器開啟即可互動篩選）。")
-    else:
-        plain_lines.append("完整清單與 3 個月走勢圖請開啟本機報表 reports/latest.html。")
+    if config.alerts.report_web_url:
+        plain_lines.append(f"線上互動看板：{_sanitize_url(config.alerts.report_web_url)}")
+    elif attach_path is not None:
+        plain_lines.append("完整互動式報表已隨信附上（下載附件 .html 後用瀏覽器開啟）。")
 
-    return _send_smtp(
+    sent = _send_smtp(
         sender=config.email.sender,
         app_password=config.email.app_password,
         recipient=config.email.recipient,
@@ -502,6 +657,7 @@ def send_deal_alert_email(
         attachment_path=attach_path,
         attachment_name=attach_name,
     )
+    return featured if sent else []
 
 
 def send_daily_digest_email(
@@ -510,12 +666,12 @@ def send_daily_digest_email(
     *,
     html_report_path: Path | None = None,
 ) -> bool:
-    """無新神票時寄出簡短「今日票價日報」（各城市請假 ≤ 3 天最低實付價總覽，並可附完整 HTML 報表）。"""
+    """無新神票時寄出簡短「今日票價日報」。"""
     if not analysis.evaluated_offers:
         return False
 
     if not config.email.is_configured:
-        logger.warning("尚未在 .env 設定有效的 Gmail 寄信憑證，略過簡短日報寄信。")
+        logger.warning("尚未設定有效的 Gmail 寄信憑證，略過簡短日報寄信。")
         return False
 
     city_floors = select_city_floors_for_digest(
@@ -528,41 +684,40 @@ def send_daily_digest_email(
     attach_path, attach_name = _resolve_html_attachment(config, html_report_path)
     baggage_fee = config.general.lcc_baggage_estimate_twd
     cheapest = city_floors[0]
-    cheapest_eff = cheapest.effective_price or (
-        cheapest.offer.price + (baggage_fee if cheapest.offer.carrier_type == "lcc" else 0)
-    )
+    cheapest_eff = _effective_price(cheapest, baggage_fee)
     subject = (
-        f"[機票日報] 今日暫無新神票（請假 ≤ {config.alerts.email_max_pto_days} 天）｜"
-        f"目前最低 {cheapest.offer.dest_city_name} 實付 TWD {cheapest_eff:,}"
+        f"[機票日報] {cheapest.offer.dest_city_name} ${cheapest_eff:,} 起"
+        f"｜暫無新神票（請≤{config.alerts.email_max_pto_days}天）"
     )
 
     html_body = render_daily_digest_email_html(
         city_floors,
         baggage_fee=baggage_fee,
         max_pto_days=config.alerts.email_max_pto_days,
+        exclude_redeye=config.general.exclude_redeye,
         renotify_drop_twd=config.alerts.price_drop_renotify_twd,
         history_days=analysis.history_days_accumulated,
         total_snapshots=analysis.total_snapshots_in_db,
         history_min_days=config.alerts.history_min_days,
         has_attachment=attach_path is not None,
+        report_web_url=config.alerts.report_web_url,
     )
 
     plain_lines = [
         f"今日票價日報（請假 ≤ {config.alerts.email_max_pto_days} 天）：暫無新 S 級神票或顯著再降價。",
-        "各城市目前實付最低參考價（廉航已含行李）：",
+        "各城市目前實付最低參考價：",
         "",
     ]
     for d in city_floors:
-        eff = d.effective_price or (d.offer.price + (baggage_fee if d.offer.carrier_type == "lcc" else 0))
+        eff = _effective_price(d, baggage_fee)
         plain_lines.append(
             f"- {d.offer.dest_city_name}: {d.offer.airline_name} | {d.offer.depart_date}~{d.offer.return_date} "
-            f"(請{d.calendar_info.pto_days}休{d.calendar_info.total_days}) | TWD {eff:,} | {d.offer.booking_url}"
+            f"(請{d.calendar_info.pto_days}休{d.calendar_info.total_days}) | TWD {eff:,}"
         )
+        plain_lines.append(f"  訂票：{_sanitize_url(d.offer.booking_url)}")
     plain_lines.append("")
-    if attach_path is not None:
-        plain_lines.append("完整互動式報表已隨信附上（下載附件 .html 後用瀏覽器開啟即可互動篩選）。")
-    else:
-        plain_lines.append("完整清單與走勢圖請開啟本機報表 reports/latest.html。")
+    if config.alerts.report_web_url:
+        plain_lines.append(f"線上互動看板：{_sanitize_url(config.alerts.report_web_url)}")
 
     return _send_smtp(
         sender=config.email.sender,
@@ -576,25 +731,27 @@ def send_daily_digest_email(
     )
 
 
-def send_test_email(config: AppConfig) -> bool:
-    """寄出一封測試信以確認 Gmail SMTP 與應用程式密碼設定正確。"""
+def send_error_alert_email(
+    config: AppConfig,
+    *,
+    title: str,
+    summary: str,
+    details: str = "",
+) -> bool:
+    """當爬蟲全敗、遭大規模封鎖或嚴重異常時，寄送系統異常告警信消滅沉默故障。"""
     if not config.email.is_configured:
-        raise RuntimeError("請先複製 .env.example 為 .env，並填入您的 GMAIL_SENDER、GMAIL_APP_PASSWORD 與 GMAIL_RECIPIENT。")
+        logger.warning("系統異常但未設定 Gmail 憑證，無法寄出告警信：%s", summary)
+        return False
 
-    now_str = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
-    subject = f"{config.alerts.email_subject_prefix} Gmail 通知連線測試成功"
-    plain_body = f"恭喜！台北飛日韓便宜機票監控工具的 Gmail 通知功能已設定完成。\n測試時間：{now_str}"
-    html_body = (
-        "<div style='font-family:Microsoft JhengHei,Arial,sans-serif;max-width:560px;margin:20px auto;"
-        "background:#F5F3EE;border-radius:12px;overflow:hidden;border:1px solid #DDD8CE;'>"
-        "<div style='background:#1B1D24;border-top:3px solid #E8B88A;padding:20px 24px;color:#F7F5F0;'>"
-        "<h2 style='margin:0;color:#E8B88A;font-size:18px;'>✈ Gmail 通知測試成功</h2>"
-        "</div>"
-        "<div style='padding:18px 24px;color:#1C1917;font-size:13.5px;line-height:1.6;'>"
-        "<p style='margin:0 0 8px;'>您的台北出發日韓便宜機票監控工具已可正常透過 Gmail 寄出 Dusk 風格快報與每日日報。</p>"
-        f"<p style='margin:0;color:#78716C;font-size:12px;'>測試時間：{now_str}</p>"
-        "</div></div>"
+    sent_at = now_taipei().strftime("%Y-%m-%d %H:%M:%S %Z")
+    subject = f"[機票監控異常告警] {title}"
+    html_body = _DUSK_ERROR_ALERT_TEMPLATE.render(
+        title=title,
+        summary=summary,
+        details=details,
+        sent_at=sent_at,
     )
+    plain_body = f"【機票監控異常告警】{title}\n時間：{sent_at}\n摘要：{summary}\n\n{details}".strip()
     return _send_smtp(
         sender=config.email.sender,
         app_password=config.email.app_password,
@@ -605,18 +762,26 @@ def send_test_email(config: AppConfig) -> bool:
     )
 
 
-def parse_recipients(recipient: str | list[str]) -> list[str]:
-    """將收件人字串（支援逗號、分號或換行分隔）或清單正規化為乾淨的 Email 清單。"""
-    if isinstance(recipient, list):
-        items = recipient
-    else:
-        items = recipient.replace(";", ",").replace("\n", ",").split(",")
-    cleaned: list[str] = []
-    for addr in items:
-        s = addr.strip()
-        if s and s not in cleaned:
-            cleaned.append(s)
-    return cleaned
+def send_test_email(config: AppConfig) -> bool:
+    """寄出一封測試信以確認 Gmail SMTP 與應用程式密碼設定正確。"""
+    if not config.email.is_configured:
+        raise RuntimeError("請先複製 .env.example 為 .env，並填入您的 GMAIL_SENDER、GMAIL_APP_PASSWORD 與 GMAIL_RECIPIENT。")
+
+    now_str = now_taipei().strftime("%Y-%m-%d %H:%M:%S %Z")
+    web_url = _sanitize_url(config.alerts.report_web_url) if config.alerts.report_web_url else ""
+    if web_url == "#":
+        web_url = ""
+    subject = f"{config.alerts.email_subject_prefix} Gmail 通知連線測試成功"
+    plain_body = f"恭喜！台北飛日韓便宜機票監控工具的 Gmail 通知功能已設定完成。\n測試時間：{now_str}"
+    html_body = _DUSK_TEST_EMAIL_TEMPLATE.render(sent_at=now_str, report_web_url=web_url)
+    return _send_smtp(
+        sender=config.email.sender,
+        app_password=config.email.app_password,
+        recipient=config.email.recipient,
+        subject=subject,
+        plain_body=plain_body,
+        html_body=html_body,
+    )
 
 
 def build_email_message(
@@ -664,11 +829,14 @@ def _send_smtp(
     html_body: str,
     attachment_path: Path | None = None,
     attachment_name: str | None = None,
+    max_retries: int = 2,
+    sleep_fn: Callable[[float], None] = time.sleep,
 ) -> bool:
     recipients = parse_recipients(recipient)
     if not recipients:
         raise ValueError("未設定有效的收件人 Email（GMAIL_RECIPIENT）")
 
+    actual_attached = bool(attachment_path is not None and Path(attachment_path).is_file())
     msg = build_email_message(
         sender=sender,
         recipient=recipients,
@@ -679,12 +847,25 @@ def _send_smtp(
         attachment_name=attachment_name,
     )
 
-    # Gmail 應用程式密碼有時含空白，移除後再登入
     clean_password = app_password.replace(" ", "")
-    with smtplib.SMTP_SSL("smtp.gmail.com", 465, timeout=30) as server:
-        server.login(sender, clean_password)
-        server.sendmail(sender, recipients, msg.as_string())
+    last_exc: Exception | None = None
+    for attempt in range(max_retries + 1):
+        try:
+            with smtplib.SMTP_SSL("smtp.gmail.com", 465, timeout=30) as server:
+                server.login(sender, clean_password)
+                server.sendmail(sender, recipients, msg.as_string())
+            attach_note = (
+                f"（附檔：{attachment_name or Path(attachment_path).name}）"
+                if actual_attached and attachment_path is not None
+                else ""
+            )
+            # Public Repo 隱私保護：僅記錄收件人數，不將個人信箱地址輸出至公開日誌
+            logger.info("已成功寄出 Email 通知（收件人 %d 位，主旨：%s）%s", len(recipients), subject, attach_note)
+            return True
+        except Exception as exc:  # noqa: BLE001
+            last_exc = exc
+            logger.warning("SMTP 寄信失敗（第 %d/%d 次）：%s", attempt + 1, max_retries + 1, exc)
+            if attempt < max_retries:
+                sleep_fn(2.0 * (2**attempt))
 
-    attach_note = f"（附檔：{attachment_name or attachment_path.name}）" if attachment_path else ""
-    logger.info("已成功寄出 Email 通知給 %s（主旨：%s）%s", ", ".join(recipients), subject, attach_note)
-    return True
+    raise RuntimeError(f"SMTP 寄信重試後仍失敗：{last_exc}") from last_exc
