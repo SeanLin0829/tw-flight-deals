@@ -37,7 +37,11 @@ class TransientFetchError(FetchError):
 
 
 class BlockedPageError(FetchError):
-    """回傳頁面為 Consent 牆、Bot 驗證或缺少航班腳本之封鎖例外。"""
+    """回傳頁面為 Consent 牆、/sgsync、Bot 驗證或缺少航班腳本之封鎖例外。"""
+
+
+class TransientDataError(FetchError):
+    """Google Flights 回傳 script.ds:1 但標記 errorHasStatus: true（偶發無資料／後端逾時，非封鎖）。"""
 
 
 def build_skyscanner_url(
@@ -275,20 +279,22 @@ def _extract_price(item: list) -> int | None:
     return None
 
 
-def _extract_ds1_payload(raw_text: str) -> list[Any] | None:
-    """以 JSONDecoder.raw_decode 穩健擷取 AF_initDataCallback 內的 data JSON 陣列。"""
+def _extract_ds1_payload(raw_text: str) -> tuple[list[Any] | None, bool]:
+    """以 JSONDecoder.raw_decode 穩健擷取 data JSON 陣列，並區分 (payload, is_error_status)。"""
     marker_idx = raw_text.find("data:")
     if marker_idx == -1:
-        return None
+        return None, False
     after_data = raw_text[marker_idx + len("data:") :].lstrip()
-    if not after_data or after_data.startswith("errorHasStatus"):
-        return None
+    if not after_data:
+        return None, False
+    if after_data.startswith("errorHasStatus"):
+        return None, True
     decoder = json.JSONDecoder()
     payload, end_pos = decoder.raw_decode(after_data)
     tail = after_data[end_pos:]
     if "errorHasStatus: true" in tail or "errorHasStatus:true" in tail:
-        return None
-    return payload if isinstance(payload, list) else None
+        return None, True
+    return (payload if isinstance(payload, list) else None), False
 
 
 def _looks_like_blocked_html(html: str) -> bool:
@@ -340,16 +346,21 @@ def parse_google_flights_html(
 
     raw_text = script.text()
     try:
-        payload = _extract_ds1_payload(raw_text)
+        payload, is_error_status = _extract_ds1_payload(raw_text)
     except json.JSONDecodeError as exc:
         if raise_on_blocked:
             raise BlockedPageError(f"解析 Google Flights JSON 失敗 ({origin}->{dest}): {exc}") from exc
         logger.warning("解析 Google Flights JSON 失敗 (%s->%s): %s", origin, dest, exc)
         return []
 
+    if is_error_status:
+        if raise_on_blocked:
+            raise TransientDataError(f"script.ds:1 含 errorHasStatus ({origin}->{dest} {depart_date})")
+        return []
+
     if payload is None:
         if raise_on_blocked:
-            raise BlockedPageError(f"script.ds:1 內容無效或含 errorHasStatus ({origin}->{dest} {depart_date})")
+            raise BlockedPageError(f"script.ds:1 內容無效 ({origin}->{dest} {depart_date})")
         return []
 
     sections: list[tuple[bool, list]] = []
@@ -475,7 +486,7 @@ class GoogleFlightsFetcher:
         return self._circuit_breaker
 
     def _get_thread_client(self) -> Any:
-        # 停用跨查詢 Cookie 累積（cookie_store=False）並每 20 次請求定期輪換連線，避免 session 軟封鎖污染
+        # 正常保留瀏覽器 session Cookie（減少觸發 /sgsync），但每 20 次定期輪換且遇封鎖立刻重置避免污染
         client = getattr(self._thread_local, "client", None)
         uses = getattr(self._thread_local, "uses", 0)
         if (client is None or uses >= 20) and _PRIMP_CLIENT_CLS is not None:
@@ -483,7 +494,7 @@ class GoogleFlightsFetcher:
                 impersonate="chrome_145",
                 impersonate_os="macos",
                 referer=True,
-                cookie_store=False,
+                cookie_store=True,
                 timeout=self.config.scanner.request_timeout_seconds,
             )
             self._thread_local.client = client
@@ -592,10 +603,27 @@ class GoogleFlightsFetcher:
                 )
                 self._circuit_breaker.record_success()
                 return FetchResult(offers=offers, status="ok" if offers else "empty")
+            except TransientDataError as exc:
+                # Google 後端偶發 errorHasStatus：非封鎖，最多輕量重試 1 次，不觸發熔斷與全域降速
+                last_err = exc
+                last_blocked = False
+                logger.warning(
+                    "Google 後端暫無資料 (%s->%s %s~%s) 第 %d 次：%s",
+                    origin,
+                    dest,
+                    depart_date,
+                    return_date,
+                    attempt + 1,
+                    exc,
+                )
+                if attempt >= 1:
+                    break
+                self._sleep(random.uniform(0.8, 1.6))
+                continue
             except (RateLimitError, BlockedPageError) as exc:
                 last_err = exc
                 last_blocked = True
-                # 軟封鎖／空腳本頁也立刻重置該執行緒的 HTTP Client，根除 session 污染
+                # 軟封鎖／/sgsync／空腳本頁立刻重置該執行緒的 HTTP Client，根除 session 污染
                 self._reset_thread_client()
                 logger.warning(
                     "查詢遭封鎖／限流 (%s->%s %s~%s) 第 %d/%d 次：%s",

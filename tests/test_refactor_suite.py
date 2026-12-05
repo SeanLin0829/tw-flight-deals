@@ -558,3 +558,107 @@ def test_email_renders_online_dashboard_cta() -> None:
     assert "開啟線上互動機票看板" in html
     assert "https://demo.github.io/tw-flight-deals/" in html
     assert "已排除紅眼" in html
+
+
+def test_error_has_status_is_transient_and_does_not_trip_breaker(sample_config: AppConfig) -> None:
+    err_html = '<html><script class="ds:1">AF_initDataCallback({key:"ds:1", data:errorHasStatus: true});</script></html>'
+    calls = {"n": 0}
+
+    def fetch_err(_q):
+        calls["n"] += 1
+        return err_html
+
+    limiter = GlobalRateLimiter(0.5, 1.0, sleep_fn=lambda _: None)
+    cb = CircuitBreaker(
+        cooldown_after_blocks=1,
+        trip_threshold=2,
+        sleep_fn=lambda _: None,
+        on_cooldown=lambda: limiter.slow_down(0.5),
+    )
+    fetcher = GoogleFlightsFetcher(
+        sample_config,
+        sleep_fn=lambda _: None,
+        rate_limiter=limiter,
+        circuit_breaker=cb,
+        fetch_html_fn=fetch_err,
+    )
+    res = fetcher.fetch_route_result(
+        origin="TPE",
+        dest="FUK",
+        dest_city_code="FUK",
+        dest_city_name="福岡",
+        dest_country="JP",
+        depart_date=date(2027, 1, 28),
+        return_date=date(2027, 2, 1),
+    )
+    assert calls["n"] == 2  # 最多輕量重試 1 次
+    assert res.status == "error"
+    assert cb.total_blocks == 0  # 不計入封鎖、不觸發熔斷與降速
+    assert limiter._min_interval == 0.5
+
+
+def test_marginal_holiday_lcc_not_inflated_to_s_tier(
+    sample_config: AppConfig,
+    tmp_db: FlightDatabase,
+) -> None:
+    cal = HolidayCalendar(sample_config.holidays, years=[2026, 2027])
+    now = datetime(2026, 12, 6, 1, 0, 0, tzinfo=TAIPEI_TZ)
+
+    # 模擬首爾連假（門檻 9,500）：多筆高價連假廉航把中位數拉到 16,000+，
+    # 而酷航 9,314（僅低於門檻 186 元、加行李實付 11,514）不應被誤判為 S 級必搶或推播
+    offers = [
+        make_offer(
+            dest="ICN",
+            dest_city_code="SEL",
+            dest_city_name="首爾",
+            dest_country="KR",
+            depart_date=date(2027, 1, 1),
+            return_date=date(2027, 1, 3),
+            airline_name="酷航",
+            airline_code="TR",
+            carrier_type="lcc",
+            price=9314,
+        ),
+        make_offer(
+            dest="ICN",
+            dest_city_code="SEL",
+            dest_city_name="首爾",
+            dest_country="KR",
+            depart_date=date(2027, 1, 1),
+            return_date=date(2027, 1, 3),
+            airline_name="台灣虎航",
+            airline_code="IT",
+            carrier_type="lcc",
+            price=14500,
+        ),
+        make_offer(
+            dest="ICN",
+            dest_city_code="SEL",
+            dest_city_name="首爾",
+            dest_country="KR",
+            depart_date=date(2027, 1, 1),
+            return_date=date(2027, 1, 3),
+            airline_name="濟州航空",
+            airline_code="7C",
+            carrier_type="lcc",
+            price=15200,
+        ),
+        make_offer(
+            dest="ICN",
+            dest_city_code="SEL",
+            dest_city_name="首爾",
+            dest_country="KR",
+            depart_date=date(2027, 1, 1),
+            return_date=date(2027, 1, 3),
+            airline_name="釜山航空",
+            airline_code="BX",
+            carrier_type="lcc",
+            price=15800,
+        ),
+    ]
+    res = evaluate_offers(offers, config=sample_config, calendar=cal, db=tmp_db, now=now)
+    scoot = next(e for e in res.evaluated_offers if e.offer.airline_name == "酷航")
+    assert scoot.is_deal is True
+    assert scoot.tier != "S"
+    assert scoot.should_notify is False
+

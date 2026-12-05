@@ -121,6 +121,7 @@ def _classify_tier(
     is_below_threshold: bool,
     is_deal: bool,
     save_pct: int,
+    savings_vs_threshold: int,
     threshold_drop_ratio: float,
     inv_bare: int,
     inv_bag: int,
@@ -130,11 +131,17 @@ def _classify_tier(
     is_p5: bool,
     is_plunge: bool,
 ) -> str:
-    """統一 S / A / B / none 評級規則（嚴格受 is_below_threshold 價格天花板約束）。"""
+    """統一 S / A / B / none 評級規則（嚴格受 is_below_threshold 價格天花板約束，且過濾貼邊廉航假神票）。"""
+    # 避免農曆春節等天價連假拉高中位數，導致僅低於門檻 1~2 百元的普通票誤判為 S 級必搶
+    has_meaningful_margin = savings_vs_threshold >= 800 or threshold_drop_ratio >= 0.10
     if is_below_threshold and (
-        save_pct >= 35
+        (save_pct >= 35 and has_meaningful_margin)
         or inv_bare > 0
-        or (trip_category == "holiday" and pto_days <= 2 and (save_pct >= 28 or inv_bag >= 2000))
+        or (
+            trip_category == "holiday"
+            and pto_days <= 2
+            and ((save_pct >= 28 and has_meaningful_margin) or inv_bag >= 2000)
+        )
         or threshold_drop_ratio >= 0.25
         or is_hist_low
         or is_p5
@@ -377,6 +384,7 @@ def evaluate_offers(
             is_below_threshold=is_below_threshold,
             is_deal=is_deal,
             save_pct=save_pct,
+            savings_vs_threshold=savings,
             threshold_drop_ratio=threshold_drop_ratio,
             inv_bare=inv_bare,
             inv_bag=inv_bag,
@@ -390,6 +398,7 @@ def evaluate_offers(
             is_below_threshold=is_below_threshold,
             is_deal=is_deal,
             save_pct=save_pct_bare,
+            savings_vs_threshold=savings,
             threshold_drop_ratio=threshold_drop_ratio,
             inv_bare=inv_bare,
             inv_bag=0,
