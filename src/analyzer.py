@@ -9,7 +9,7 @@ from datetime import datetime, timedelta
 
 from src.airline_catalog import classify_airline
 from src.calendar_utils import HolidayCalendar, TripCalendarInfo
-from src.clock import is_redeye_departure, iso_taipei, now_taipei, parse_taipei_datetime
+from src.clock import is_evening_departure, is_redeye_departure, iso_taipei, now_taipei, parse_taipei_datetime
 from src.config_loader import AppConfig
 from src.database import (
     FlightDatabase,
@@ -17,7 +17,7 @@ from src.database import (
     PriceSnapshotRow,
     evaluate_notification_eligibility,
 )
-from src.fetcher import FlightOffer
+from src.fetcher import FlightOffer, PriceInsights
 
 
 @dataclass(frozen=True)
@@ -58,6 +58,14 @@ class EvaluatedOffer:
     is_single_day_plunge: bool = False
     is_strong_signal: bool = False
     highlight_tags: tuple[str, ...] = ()
+    # --- Google Flights Price Insights 單班驗證與防誤導摘要（純記憶體輔助，不取代主門檻） ---
+    google_price_level: int = 0
+    google_typical_price: int = 0
+    google_range_low: int = 0
+    google_hist_62d_min: int = 0
+    is_google_fsc_breakthrough: bool = False
+    is_google_62d_low: bool = False
+    google_insight_note: str = ""
 
     @property
     def carrier_type_zh(self) -> str:
@@ -116,6 +124,79 @@ def _compute_percentile_rank(value: int, sorted_pool: list[int]) -> int:
     return int(round(((le_count - 1) / (len(sorted_pool) - 1)) * 100))
 
 
+def _evaluate_google_insight(
+    *,
+    offer: FlightOffer,
+    is_below_threshold: bool,
+    has_lcc_on_route: bool,
+) -> tuple[int, int, int, int, bool, bool, str]:
+    """嚴格依「單班裸價」檢核 Google Price Insights，防張冠李戴與同日貴票搭便車。
+
+    回傳：(level, typical_price, range_low, hist_62d_min, is_fsc_breakthrough, is_62d_low, note)
+    """
+    ins: PriceInsights | None = offer.price_insights
+    if ins is None or offer.carrier_type == "unknown":
+        return 0, 0, 0, 0, False, False, ""
+
+    # 1) 傳航打穿 Google 典型低價下緣：純傳航線代表破傳航底價；有廉航線更代表傳航打穿廉航典型下緣（完全單調安全）
+    is_fsc_breakthrough = bool(
+        offer.carrier_type == "fsc"
+        and is_below_threshold
+        and ins.range_low > 0
+        and offer.price <= ins.range_low
+    )
+
+    # 2) 本班次自身裸價是否觸及近 62 天低點（允許 2% 匯率浮動）
+    is_62d_low = bool(
+        ins.hist_62d_min > 0 and offer.price <= int(round(ins.hist_62d_min * 1.02))
+    )
+
+    # 3) 防張冠李戴守衛：僅當「傳航打穿低價」、「該航線無廉航（如 TSA->HND）」或「本班裸價貼近全場最低／低於典型下緣」
+    #    才允許掛載 Google 白話摘要，絕不將廉航基準亂貼到同日高價傳航旁
+    near_route_low = ins.current_low > 0 and offer.price <= int(round(ins.current_low * 1.05))
+    below_range_low = ins.range_low > 0 and offer.price <= ins.range_low
+    scope_aligned = is_fsc_breakthrough or (not has_lcc_on_route) or near_route_low or below_range_low
+
+    note = ""
+    if scope_aligned:
+        ref_suffix = (
+            f"（平常裸價 ${ins.typical_price:,}）"
+            if ins.typical_price > 0
+            else f"（區間下緣裸價 ${ins.range_low:,}）"
+        )
+        if is_fsc_breakthrough:
+            if has_lcc_on_route:
+                note = f"傳航打穿 Google 典型低價（區間下緣裸價 ${ins.range_low:,}）"
+            elif is_62d_low:
+                note = f"Google 偏低・近 62 天最低{ref_suffix}"
+            else:
+                note = f"Google 認證偏低{ref_suffix}"
+        elif is_62d_low:
+            prefix = "Google 偏低・近 62 天最低" if (ins.price_level == 1 or below_range_low) else "近 62 天最低"
+            note = f"{prefix}{ref_suffix}"
+        elif ins.price_level == 1 and below_range_low:
+            note = f"Google 評為偏低{ref_suffix}"
+        elif (
+            ins.hist_62d_max > 0
+            and ins.hist_62d_min > 0
+            and ins.hist_62d_max > ins.hist_62d_min
+            and offer.price >= int(round(ins.hist_62d_max * 0.97))
+            and offer.price > int(round(ins.hist_62d_min * 1.10))
+        ):
+            # 反向防雷：即使略低於 Google 平均，若已逼近 62 天高點則誠實提醒
+            note = f"近 62 天高檔（低點曾見裸價 ${ins.hist_62d_min:,}）"
+
+    return (
+        ins.price_level,
+        ins.typical_price,
+        ins.range_low,
+        ins.hist_62d_min,
+        is_fsc_breakthrough,
+        is_62d_low,
+        note,
+    )
+
+
 def _classify_tier(
     *,
     is_below_threshold: bool,
@@ -130,13 +211,16 @@ def _classify_tier(
     is_hist_low: bool,
     is_p5: bool,
     is_plunge: bool,
+    is_evening: bool = False,
+    is_google_fsc_breakthrough: bool = False,
 ) -> str:
-    """統一 S / A / B / none 評級規則（嚴格受 is_below_threshold 價格天花板約束，且過濾貼邊廉航假神票）。"""
+    """統一 S / A / B / none 評級規則（嚴格受 is_below_threshold 價格天花板約束，且過濾貼邊廉航與 18:00 後晚去搶佔 S 級）。"""
     # 避免農曆春節等天價連假拉高中位數，導致僅低於門檻 1~2 百元的普通票誤判為 S 級必搶
     has_meaningful_margin = savings_vs_threshold >= 800 or threshold_drop_ratio >= 0.10
-    if is_below_threshold and (
+    meets_s_criteria = is_below_threshold and (
         (save_pct >= 35 and has_meaningful_margin)
         or inv_bare > 0
+        or is_google_fsc_breakthrough
         or (
             trip_category == "holiday"
             and pto_days <= 2
@@ -146,8 +230,10 @@ def _classify_tier(
         or is_hist_low
         or is_p5
         or is_plunge
-    ):
-        return "S"
+    )
+    if meets_s_criteria:
+        # 18:00 後起飛的晚去班次不得搶佔 S 級必搶（降為 A 級，避免擠掉早去／午去黃金班）
+        return "A" if is_evening else "S"
     if is_below_threshold and (save_pct >= 15 or inv_bag >= 1000):
         return "A"
     if is_deal:
@@ -166,6 +252,8 @@ def _build_highlight_tags(
     is_p5: bool,
     is_plunge: bool,
     single_drop_twd: int,
+    is_google_fsc_breakthrough: bool = False,
+    is_google_62d_low: bool = False,
 ) -> list[str]:
     tags: list[str] = []
     if tier == "S":
@@ -176,10 +264,14 @@ def _build_highlight_tags(
     elif is_below_threshold and inv_bag >= 1000:
         target = f"{inv_lcc_airline}含行李" if inv_lcc_airline else "廉航含行李"
         tags.append(f"比{target}省 ${inv_bag:,}")
+    if is_google_fsc_breakthrough:
+        tags.append("打穿 Google 典型低價")
     if is_below_threshold and is_hist_low:
         tags.append("破 90 天新低")
     elif is_below_threshold and is_p5:
         tags.append("歷史最低前 5%")
+    elif is_below_threshold and is_google_62d_low:
+        tags.append("Google 近 62 天最低")
     if is_below_threshold and is_plunge:
         tags.append(f"單日跳水 -${single_drop_twd:,}")
     return tags
@@ -209,6 +301,8 @@ def evaluate_offers(
     # (dest_city_code, depart_iso, return_iso) -> (min_eff_price, min_bare_price, lcc_airline_name)
     lcc_min_eff_by_trip: dict[tuple[str, str, str], tuple[int, str]] = {}
     lcc_min_bare_by_trip: dict[tuple[str, str, str], tuple[int, str]] = {}
+    # (origin, dest, depart_iso, return_iso) 該特定機場航線是否有廉航（供 Google Insights 防張冠李戴判斷）
+    routes_with_lcc: set[tuple[str, str, str, str]] = set()
 
     for offer in offers:
         if config.general.exclude_redeye and is_redeye_departure(
@@ -251,6 +345,14 @@ def evaluate_offers(
             bare_city_cat_buckets[(city, cal_info.trip_category)].append(offer.price)
 
         if offer.carrier_type == "lcc":
+            routes_with_lcc.add(
+                (
+                    offer.origin.upper(),
+                    offer.dest.upper(),
+                    offer.depart_date.isoformat(),
+                    offer.return_date.isoformat(),
+                )
+            )
             tkey = (
                 offer.dest_city_code.upper(),
                 offer.depart_date.isoformat(),
@@ -268,7 +370,7 @@ def evaluate_offers(
     sorted_bare_type_city = {k: sorted(v) for k, v in bare_type_city_buckets.items()}
 
     # 第二階段：批次預取歷史統計、前次快照時間與通知去重表（零 N+1 查詢）
-    route_stats_cache: dict[tuple[str, str, str], HistoricalStats] = {}
+    route_stats_cache: dict[tuple[str, str, str, str], HistoricalStats] = {}
     all_deal_keys = [dk for _, _, _, dk, _, _ in prepared]
     prev_snaps_map = db.get_latest_deal_snapshots_map(
         deal_keys=all_deal_keys,
@@ -332,8 +434,8 @@ def evaluate_offers(
                 if inv_bare > 0:
                     inv_lcc_airline = lcc_bare_name
 
-        # 私人歷史票價查詢（依城市 × 航空類型 × 假別快取）
-        rkey = (city, offer.carrier_type, cal_info.trip_category)
+        # 私人歷史票價查詢（依城市 × 航空類型 × 假別 × 出發日快取，同檔期 ±30 天比對避免跨季混池）
+        rkey = (city, offer.carrier_type, cal_info.trip_category, offer.depart_date.isoformat())
         if rkey not in route_stats_cache:
             route_stats_cache[rkey] = db.get_route_stats(
                 dest_city_code=city,
@@ -343,6 +445,9 @@ def evaluate_offers(
                 window_days=config.alerts.history_window_days,
                 percentile_q=config.alerts.history_percentile,
                 now=ref_now,
+                target_depart_date=offer.depart_date,
+                depart_window_days=30,
+                min_seasonal_scan_days=config.alerts.history_min_days,
             )
         stats = route_stats_cache[rkey]
         history_ready = (not is_unknown) and (stats.distinct_scan_days >= config.alerts.history_min_days)
@@ -376,10 +481,31 @@ def evaluate_offers(
             and single_drop_ratio >= config.alerts.single_day_drop_ratio
         )
 
+        route_lcc_key = (
+            offer.origin.upper(),
+            offer.dest.upper(),
+            offer.depart_date.isoformat(),
+            offer.return_date.isoformat(),
+        )
+        (
+            g_level,
+            g_typical,
+            g_range_low,
+            g_62d_min,
+            is_g_fsc_breakthrough,
+            is_g_62d_low,
+            g_note,
+        ) = _evaluate_google_insight(
+            offer=offer,
+            is_below_threshold=is_below_threshold,
+            has_lcc_on_route=(route_lcc_key in routes_with_lcc),
+        )
+
         # 特價資格與雙口徑評級（含行李 tier 與裸價 tier_bare，均受價格天花板把關）
         anomaly_promoted = bool((not is_unknown) and config.alerts.notify_on_anomaly and is_anomaly)
         is_deal = is_below_threshold or anomaly_promoted
 
+        is_evening = is_evening_departure(offer.depart_time)
         tier = _classify_tier(
             is_below_threshold=is_below_threshold,
             is_deal=is_deal,
@@ -393,6 +519,8 @@ def evaluate_offers(
             is_hist_low=is_hist_low,
             is_p5=is_p5,
             is_plunge=is_plunge,
+            is_evening=is_evening,
+            is_google_fsc_breakthrough=is_g_fsc_breakthrough,
         )
         tier_bare = _classify_tier(
             is_below_threshold=is_below_threshold,
@@ -407,6 +535,8 @@ def evaluate_offers(
             is_hist_low=is_hist_low,
             is_p5=is_p5,
             is_plunge=is_plunge,
+            is_evening=is_evening,
+            is_google_fsc_breakthrough=is_g_fsc_breakthrough,
         )
 
         tags = _build_highlight_tags(
@@ -419,9 +549,11 @@ def evaluate_offers(
             is_p5=is_p5,
             is_plunge=is_plunge,
             single_drop_twd=single_drop_twd,
+            is_google_fsc_breakthrough=is_g_fsc_breakthrough,
+            is_google_62d_low=is_g_62d_low,
         )
 
-        # 三層去噪漏斗：請假 ≤ 上限 + 強訊號（收緊傳航倒贏至 ≥ 1,000 或裸價倒贏；支援 notify_on_anomaly）
+        # 三層去噪漏斗：請假 ≤ 上限 + 強訊號（收緊傳航倒贏至 ≥ 1,000 或裸價倒贏；支援傳航打穿 Google 典型低價）
         is_strong_signal = bool(
             (not is_unknown)
             and (
@@ -431,6 +563,7 @@ def evaluate_offers(
                         tier == "S"
                         or inv_bare > 0
                         or inv_bag >= 1000
+                        or is_g_fsc_breakthrough
                         or is_hist_low
                         or is_p5
                         or is_plunge
@@ -524,6 +657,13 @@ def evaluate_offers(
                 is_single_day_plunge=is_plunge,
                 is_strong_signal=is_strong_signal,
                 highlight_tags=tuple(tags),
+                google_price_level=g_level,
+                google_typical_price=g_typical,
+                google_range_low=g_range_low,
+                google_hist_62d_min=g_62d_min,
+                is_google_fsc_breakthrough=is_g_fsc_breakthrough,
+                is_google_62d_low=is_g_62d_low,
+                google_insight_note=g_note,
             )
         )
 

@@ -5,9 +5,9 @@
 
 general:
   currency: "TWD"
-  # 查詢範圍：從「今天 + min_days_ahead」起到「今天 + max_days_ahead」（未來 3 個月）
+  # 查詢範圍：從「今天 + min_days_ahead」起到「今天 + max_days_ahead」（未來 4 個月）
   min_days_ahead: 7
-  max_days_ahead: 90
+  max_days_ahead: 120
   # 全域預設停留天數（各城市下方可用 scan_combos 覆寫）
   trip_durations: [5]
   holiday_trip_durations: [4, 5, 6]

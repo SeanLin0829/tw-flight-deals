@@ -17,7 +17,7 @@ from typing import Callable
 from jinja2 import Environment, select_autoescape
 
 from src.analyzer import AnalysisResult, EvaluatedOffer
-from src.clock import now_taipei
+from src.clock import is_evening_departure, now_taipei
 from src.config_loader import AppConfig, parse_recipients
 
 logger = logging.getLogger(__name__)
@@ -50,18 +50,20 @@ def _effective_price(item: EvaluatedOffer, baggage_fee: int) -> int:
 
 
 def _deal_priority_key(d: EvaluatedOffer) -> tuple:
-    """精選排序鍵：優先再降價／歷史新低／單日跳水 → 傳航倒贏 → S 級必搶 → 省下比例高 → 實付價低 → 請假少。"""
+    """精選排序鍵：優先再降價／歷史新低／單日跳水 → 傳航倒贏 → S 級必搶 → 日間出發優先於晚去 → 省下比例高 → 實付價低 → 請假少。"""
     is_redrop = "再降價" in d.notify_reason
     is_hist = d.is_historical_low_90d or d.is_single_day_plunge or d.is_p5_90d
     is_inv_bare = d.fsc_inversion_bare_diff > 0
     is_inv_bag = d.fsc_inversion_diff >= 1000
     tier_order = {"S": 0, "A": 1, "B": 2, "none": 3}.get(d.tier, 3)
+    is_evening = is_evening_departure(d.offer.depart_time)
     eff = d.effective_price or d.offer.price
     thresh_ratio = d.savings_vs_threshold / max(1, d.threshold_price)
     return (
         0 if (is_redrop or is_hist) else 1,
         0 if is_inv_bare else (1 if is_inv_bag else 2),
         tier_order,
+        1 if is_evening else 0,
         -d.save_pct,
         -thresh_ratio,
         eff,
@@ -118,6 +120,8 @@ def _badge_style(tag: str) -> str:
         return "background:#991B1B;color:#FEF2F2;"
     if "90 天新低" in tag or "前 5%" in tag:
         return "background:#FEF3C7;color:#92400E;border:1px solid #F59E0B;"
+    if "Google" in tag:
+        return "background:#E0F2FE;color:#075985;border:1px solid #7DD3FC;"
     if "比" in tag and "省" in tag:
         return "background:#DCFCE7;color:#166534;border:1px solid #86EFAC;"
     if "S 級" in tag:
@@ -162,6 +166,7 @@ def _build_card_vm(item: EvaluatedOffer, idx: int, baggage_fee: int) -> dict:
         "booking_url": _sanitize_url(item.offer.booking_url),
         "skyscanner_url": _sanitize_url(item.offer.skyscanner_url),
         "tripcom_url": _sanitize_url(item.offer.tripcom_url),
+        "google_insight_note": item.google_insight_note,
         "badges": [(t, _badge_style(t)) for t in tags[:3]],
     }
 
@@ -247,6 +252,11 @@ _DUSK_DEAL_EMAIL_TEMPLATE = _JINJA_ENV.from_string(
                         請 {{ c.pto_days }} 休 {{ c.total_days }} · {{ c.holiday_short }}
                       </span>
                     </div>
+                    {% if c.google_insight_note %}
+                    <div style="font-size:11.5px;color:{% if '高檔' in c.google_insight_note %}#B45309{% else %}#0F766E{% endif %};font-weight:600;margin-top:5px;">
+                      {{ c.google_insight_note }}
+                    </div>
+                    {% endif %}
                     {% if c.dest_holidays %}
                     <div style="font-size:11.5px;color:#B91C1C;margin-top:5px;">
                       提醒：遇當地假日（{{ c.dest_holidays | join("、") }}）

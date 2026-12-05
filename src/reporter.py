@@ -1163,7 +1163,10 @@ details.threshold-drawer .table-scroll { overflow-x: auto; }
         is_red_eye: Boolean(flags & 4),
         is_historical_low_90d: Boolean(flags & 8),
         is_p5_90d: Boolean(flags & 16),
-        is_single_day_plunge: Boolean(flags & 32)
+        is_single_day_plunge: Boolean(flags & 32),
+        is_google_62d_low: Boolean(flags & 128),
+        is_google_fsc_breakthrough: Boolean(flags & 256),
+        google_note: r[17] || ""
       };
     });
 
@@ -1619,6 +1622,8 @@ details.threshold-drawer .table-scroll { overflow-x: auto; }
         let flag = "";
         if (o.is_deal && o.is_historical_low_90d) flag = `<span class="w-mark-s">90天新低</span>`;
         else if (o.is_deal && o.is_single_day_plunge) flag = `<span class="w-mark-s">跳水 -${fmtDollar(o.single_day_drop_twd)}</span>`;
+        else if (o.is_deal && o.is_google_fsc_breakthrough) flag = `<span class="w-mark-s">打穿Google低價</span>`;
+        else if (o.is_deal && o.is_google_62d_low && ev.tier === "S") flag = `<span class="w-mark-s">62天最低</span>`;
         else if (ev.tier === "S") flag = `<span class="w-mark-s">必搶</span>`;
         else if (ev.isInv) {
           const invTarget = o.min_lcc_airline ? `比${esc(o.min_lcc_airline)}省 ${fmtDollar(ev.invDiff)}` : `倒贏廉航 ${fmtDollar(ev.invDiff)}`;
@@ -1638,6 +1643,9 @@ details.threshold-drawer .table-scroll { overflow-x: auto; }
         const saveSub = ev.refPrice > ev.price && ev.saveAmt > 0
           ? `<div class="cell-sub"><span class="price-strike">${fmtDollar(ev.refPrice)}</span><span class="save-strong">${ev.foldLabel} 省 ${fmtDollar(ev.saveAmt)}</span></div>`
           : (ev.bagAdded ? `<div class="cell-sub">含行李估</div>` : "");
+        const googleSub = o.google_note
+          ? `<div class="cell-sub" style="color:${o.google_note.includes("高檔") ? "#b45309" : "#0f766e"};">${esc(o.google_note)}</div>`
+          : "";
 
         return `
           <tr class="${isChild ? "child-row" : ""}">
@@ -1665,6 +1673,7 @@ details.threshold-drawer .table-scroll { overflow-x: auto; }
             <td class="num-col col-price">
               <div class="price-fig">${fmtDollar(ev.price)}</div>
               ${saveSub}
+              ${googleSub}
             </td>
             <td class="num-col col-actions">
               <div class="action-stack">
@@ -1934,6 +1943,10 @@ def generate_reports(
             flags |= 32
         if o.stops == 0:
             flags |= 64
+        if item.is_google_62d_low:
+            flags |= 128
+        if item.is_google_fsc_breakthrough:
+            flags |= 256
 
         ref_bare = item.bare_ref_price or o.price
         ref_bag = item.market_ref_price or item.effective_price or o.price
@@ -1959,6 +1972,7 @@ def generate_reports(
                 tier_bare,
                 item.single_day_drop_twd,
                 flags,
+                item.google_insight_note,
             ]
         )
 

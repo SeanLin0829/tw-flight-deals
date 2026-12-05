@@ -7,7 +7,7 @@ import logging
 import random
 import threading
 import time
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import date
 from typing import Any, Callable
 
@@ -22,6 +22,8 @@ logger = logging.getLogger(__name__)
 
 _GOOGLE_FLIGHTS_URL = "https://www.google.com/travel/flights"
 _PRIMP_CLIENT_CLS = fetch_flights_html.__globals__.get("Client")
+# 台北來回日韓兩地機場稅＋燃油附加費地板價防呆（過濾美金誤抓或 HTML 解析髒資料）
+_MIN_VALID_ROUNDTRIP_PRICE_TWD = 2800
 
 
 class FetchError(RuntimeError):
@@ -85,6 +87,21 @@ def build_tripcom_url(
 
 
 @dataclass(frozen=True)
+class PriceInsights:
+    """Google Flights 頁面內附之路線級大盤行情摘要（零額外請求、純記憶體傳遞、不寫入 SQLite）。"""
+
+    price_level: int         # 1=偏低 (low), 2=一般 (typical), 3=偏高 (high)
+    current_low: int         # 該次查詢全場最低裸價
+    typical_price: int       # Google 估算該組日期平常裸價（缺失為 0）
+    range_low: int           # Google 典型區間下緣（裸價）
+    range_high: int          # Google 典型區間上緣（裸價）
+    hist_62d_min: int = 0    # 該組日期近 62 天歷史最低裸價（無資料為 0）
+    hist_62d_median: int = 0 # 該組日期近 62 天歷史中位裸價（無資料為 0）
+    hist_62d_max: int = 0    # 該組日期近 62 天歷史最高裸價（無資料為 0）
+    hist_62d_points: int = 0 # 歷史陣列有效點數
+
+
+@dataclass(frozen=True)
 class FlightOffer:
     origin: str
     dest: str
@@ -107,6 +124,7 @@ class FlightOffer:
     booking_url: str
     included_baggage_kg: int = 0
     baggage_multiplier: float | None = None
+    price_insights: PriceInsights | None = None
 
     @property
     def skyscanner_url(self) -> str:
@@ -297,6 +315,98 @@ def _extract_ds1_payload(raw_text: str) -> tuple[list[Any] | None, bool]:
     return (payload if isinstance(payload, list) else None), False
 
 
+def _extract_nested_int_price(node: Any) -> int | None:
+    """從 Google Flights Price Insights 的 [null, price] 結構安全提取正整數票價。"""
+    if isinstance(node, list) and len(node) >= 2:
+        val = node[1]
+        if isinstance(val, (int, float)) and not isinstance(val, bool) and val > 0:
+            return int(round(val))
+    return None
+
+
+def _extract_price_insights(
+    payload: list[Any],
+    *,
+    min_offer_price: int | None = None,
+    currency: str = "TWD",
+) -> PriceInsights | None:
+    """沙盒解析 script.ds:1 payload[5] 的 Google Price Insights 摘要。
+
+    任何欄位缺失、陣列位移或數值量級不合皆靜默回傳 None，絕不影響抓票主流程。
+    """
+    try:
+        if not isinstance(payload, list) or len(payload) <= 5:
+            return None
+        p5 = payload[5]
+        if not isinstance(p5, list) or len(p5) < 6:
+            return None
+
+        level = p5[0]
+        if not isinstance(level, int) or isinstance(level, bool) or level not in (1, 2, 3):
+            return None
+
+        current_low = _extract_nested_int_price(p5[1])
+        typical_price = _extract_nested_int_price(p5[2]) or 0
+        range_low = _extract_nested_int_price(p5[4])
+        range_high = _extract_nested_int_price(p5[5])
+
+        if current_low is None or range_low is None or range_high is None:
+            return None
+        if not (0 < range_low <= range_high):
+            return None
+
+        is_twd = currency.upper() == "TWD"
+        if is_twd and (
+            current_low < _MIN_VALID_ROUNDTRIP_PRICE_TWD
+            or range_low < _MIN_VALID_ROUNDTRIP_PRICE_TWD
+        ):
+            return None
+
+        # 量級合理性校驗：避免 Google 改版移位時把 CO2 排放量等數字誤認成票價
+        if min_offer_price is not None and min_offer_price > 0:
+            if not (0.25 * min_offer_price <= current_low <= 4.0 * min_offer_price):
+                return None
+
+        # 解析近 62 天逐日歷史最低價陣列，算完純量極值即丟棄原陣列（0 DB / HTML 膨脹）
+        hist_prices: list[int] = []
+        if len(p5) > 10 and isinstance(p5[10], list) and p5[10] and isinstance(p5[10][0], list):
+            for pt in p5[10][0]:
+                if not isinstance(pt, list) or len(pt) < 2:
+                    continue
+                ts_ms, p_val = pt[0], pt[1]
+                if not isinstance(ts_ms, (int, float)) or isinstance(ts_ms, bool) or ts_ms < 1_500_000_000_000:
+                    continue
+                if not isinstance(p_val, (int, float)) or isinstance(p_val, bool) or p_val <= 0:
+                    continue
+                p_int = int(round(p_val))
+                if is_twd and p_int < _MIN_VALID_ROUNDTRIP_PRICE_TWD:
+                    continue
+                hist_prices.append(p_int)
+
+        if hist_prices:
+            hist_sorted = sorted(hist_prices)
+            hist_min = hist_sorted[0]
+            hist_med = hist_sorted[len(hist_sorted) // 2]
+            hist_max = hist_sorted[-1]
+            hist_cnt = len(hist_sorted)
+        else:
+            hist_min = hist_med = hist_max = hist_cnt = 0
+
+        return PriceInsights(
+            price_level=level,
+            current_low=current_low,
+            typical_price=typical_price,
+            range_low=range_low,
+            range_high=range_high,
+            hist_62d_min=hist_min,
+            hist_62d_median=hist_med,
+            hist_62d_max=hist_max,
+            hist_62d_points=hist_cnt,
+        )
+    except Exception:  # noqa: BLE001
+        return None
+
+
 def _looks_like_blocked_html(html: str) -> bool:
     lower = html.lower()
     return any(
@@ -370,6 +480,7 @@ def parse_google_flights_html(
         sections.append((False, payload[3][0]))
 
     offers: list[FlightOffer] = []
+    raw_min_price: int | None = None
     for is_best, entries in sections:
         for item in entries:
             if not isinstance(item, list) or not item:
@@ -377,6 +488,19 @@ def parse_google_flights_html(
             price = _extract_price(item)
             if price is None:
                 continue
+            if currency.upper() == "TWD" and price < _MIN_VALID_ROUNDTRIP_PRICE_TWD:
+                logger.warning(
+                    "忽略低於稅金地板價之異常報價（< NT$%d）：%s->%s %s 報價 %d %s",
+                    _MIN_VALID_ROUNDTRIP_PRICE_TWD,
+                    origin,
+                    dest,
+                    depart_date,
+                    price,
+                    currency,
+                )
+                continue
+            if raw_min_price is None or price < raw_min_price:
+                raw_min_price = price
 
             try:
                 flight_block = item[0]
@@ -440,6 +564,12 @@ def parse_google_flights_html(
                 )
             )
 
+    insights = _extract_price_insights(
+        payload,
+        min_offer_price=raw_min_price,
+        currency=currency,
+    )
+
     # 同一組「航線+航空公司+時段群組（日間黃金班 vs 晚班）」各保留最便宜 1 班，
     # 避免晚去班機只便宜幾百元就吞掉同航司的早去黃金班次
     best_by_slot: dict[tuple[str, str, str, str], FlightOffer] = {}
@@ -450,7 +580,10 @@ def parse_google_flights_html(
         if prev is None or offer.price < prev.price or (offer.price == prev.price and offer.is_best and not prev.is_best):
             best_by_slot[key] = offer
 
-    return sorted(best_by_slot.values(), key=lambda x: x.price)
+    deduped = sorted(best_by_slot.values(), key=lambda x: x.price)
+    if insights is not None:
+        deduped = [replace(o, price_insights=insights) for o in deduped]
+    return deduped
 
 
 class GoogleFlightsFetcher:

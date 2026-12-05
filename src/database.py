@@ -366,33 +366,74 @@ class FlightDatabase:
         window_days: int = 90,
         percentile_q: float = 0.05,
         now: datetime | None = None,
+        target_depart_date: date | str | None = None,
+        depart_window_days: int = 30,
+        min_seasonal_scan_days: int = 7,
     ) -> HistoricalStats:
-        """取得同城市、同航空類型、同假別之歷史統計（先按每日×班次取最低價去重，避免同日重跑加權偏差）。"""
+        """取得同城市、同航空類型、同假別之歷史統計（優先比對目標出發日 ±30 天同檔期，樣本不足再退回 90 天全池）。"""
         ref_now = parse_taipei_datetime(iso_taipei(now))
         cutoff_long = iso_taipei(ref_now - timedelta(days=max(days, window_days)))
         cutoff_30d_date = (ref_now - timedelta(days=days)).date().isoformat()
         before_iso = iso_taipei(ref_now)
+        city_upper = dest_city_code.upper()
 
+        rows: list[sqlite3.Row] = []
         with self._session() as conn:
-            rows = conn.execute(
-                """
-                SELECT scan_date, deal_key, MIN(price) AS daily_min_price
-                FROM price_snapshots
-                WHERE dest_city_code = ?
-                  AND carrier_type = ?
-                  AND trip_category = ?
-                  AND scanned_at >= ?
-                  AND scanned_at < ?
-                GROUP BY scan_date, deal_key
-                """,
-                (
-                    dest_city_code.upper(),
-                    carrier_type,
-                    trip_category,
-                    cutoff_long,
-                    before_iso,
-                ),
-            ).fetchall()
+            if target_depart_date is not None:
+                target_dep = (
+                    date.fromisoformat(target_depart_date)
+                    if isinstance(target_depart_date, str)
+                    else target_depart_date
+                )
+                dep_start = (target_dep - timedelta(days=depart_window_days)).isoformat()
+                dep_end = (target_dep + timedelta(days=depart_window_days)).isoformat()
+                seasonal_rows = conn.execute(
+                    """
+                    SELECT scan_date, deal_key, MIN(price) AS daily_min_price
+                    FROM price_snapshots
+                    WHERE dest_city_code = ?
+                      AND carrier_type = ?
+                      AND trip_category = ?
+                      AND depart_date >= ?
+                      AND depart_date <= ?
+                      AND scanned_at >= ?
+                      AND scanned_at < ?
+                    GROUP BY scan_date, deal_key
+                    """,
+                    (
+                        city_upper,
+                        carrier_type,
+                        trip_category,
+                        dep_start,
+                        dep_end,
+                        cutoff_long,
+                        before_iso,
+                    ),
+                ).fetchall()
+                seasonal_scan_days = {str(r["scan_date"]) for r in seasonal_rows if r["scan_date"]}
+                if len(seasonal_scan_days) >= min_seasonal_scan_days:
+                    rows = seasonal_rows
+
+            if not rows:
+                rows = conn.execute(
+                    """
+                    SELECT scan_date, deal_key, MIN(price) AS daily_min_price
+                    FROM price_snapshots
+                    WHERE dest_city_code = ?
+                      AND carrier_type = ?
+                      AND trip_category = ?
+                      AND scanned_at >= ?
+                      AND scanned_at < ?
+                    GROUP BY scan_date, deal_key
+                    """,
+                    (
+                        city_upper,
+                        carrier_type,
+                        trip_category,
+                        cutoff_long,
+                        before_iso,
+                    ),
+                ).fetchall()
 
         if not rows:
             return HistoricalStats(

@@ -662,3 +662,346 @@ def test_marginal_holiday_lcc_not_inflated_to_s_tier(
     assert scoot.tier != "S"
     assert scoot.should_notify is False
 
+
+# ---------------------------------------------------------------------------
+# 8. 跨季 ±30 天歷史隔離、晚去不搶 S 級與日間優先、稅金地板價防呆、120 天窗口
+# ---------------------------------------------------------------------------
+def test_seasonal_depart_date_window_prevents_cross_season_false_low(
+    sample_config: AppConfig,
+    tmp_db: FlightDatabase,
+) -> None:
+    cal = HolidayCalendar(sample_config.holidays, years=[2026, 2027])
+    base_time = datetime(2027, 2, 1, 9, 0, 0, tzinfo=TAIPEI_TZ)
+
+    # 連續 7 天同時寫入：
+    # - 3 月底櫻花旺季週末東京傳航高價 ($18,500)
+    # - 5 月中淡季週末東京傳航常態價 ($12,500)
+    for day_offset in range(7):
+        ts = base_time + timedelta(days=day_offset)
+        tmp_db.record_snapshot(
+            origin="TPE",
+            dest="NRT",
+            dest_city_code="TYO",
+            depart_date="2027-03-26",
+            return_date="2027-03-30",
+            airline_name="長榮航空",
+            carrier_type="fsc",
+            trip_category="weekend",
+            price=18500,
+            currency="TWD",
+            scanned_at=ts,
+        )
+        tmp_db.record_snapshot(
+            origin="TPE",
+            dest="NRT",
+            dest_city_code="TYO",
+            depart_date="2027-05-14",
+            return_date="2027-05-18",
+            airline_name="長榮航空",
+            carrier_type="fsc",
+            trip_category="weekend",
+            price=12500,
+            currency="TWD",
+            scanned_at=ts,
+        )
+
+    # 評估 5/21 淡季票 $13,200：在 ±30 天窗口只應對比 5 月淡季 ($12,500)，不應被 3 月底旺季高價拉成假 P5／新低
+    may_offer = make_offer(
+        depart_date=date(2027, 5, 21),
+        return_date=date(2027, 5, 25),
+        airline_name="長榮航空",
+        airline_code="BR",
+        carrier_type="fsc",
+        price=13200,
+        depart_time="08:50",
+    )
+    res = evaluate_offers(
+        [may_offer],
+        config=sample_config,
+        calendar=cal,
+        db=tmp_db,
+        now=base_time + timedelta(days=8),
+    )
+    ev = res.evaluated_offers[0]
+    assert ev.min_price_90d == 12500
+    assert ev.is_historical_low_90d is False
+    assert ev.is_p5_90d is False
+
+    # 反之 3/19 櫻花季週末票若跌到 $14,000（低於門檻 14,500 且低於 3 月底旺季歷史 $18,500），應正確命中旺季歷史新低
+    mar_offer = make_offer(
+        depart_date=date(2027, 3, 19),
+        return_date=date(2027, 3, 23),
+        airline_name="長榮航空",
+        airline_code="BR",
+        carrier_type="fsc",
+        price=14000,
+        depart_time="08:50",
+    )
+    res_mar = evaluate_offers(
+        [mar_offer],
+        config=sample_config,
+        calendar=cal,
+        db=tmp_db,
+        now=base_time + timedelta(days=8),
+    )
+    assert res_mar.evaluated_offers[0].min_price_90d == 18500
+    assert res_mar.evaluated_offers[0].is_historical_low_90d is True
+
+
+def test_evening_flight_capped_from_s_tier_and_daytime_wins_email_slot(
+    sample_config: AppConfig,
+    tmp_db: FlightDatabase,
+) -> None:
+    from src.notifier import select_top_deals_for_email
+
+    cal = HolidayCalendar(sample_config.holidays, years=[2026, 2027])
+    now = datetime(2026, 12, 10, 9, 0, 0, tzinfo=TAIPEI_TZ)
+
+    # 同一檔期：19:40 晚去廉航 ($6,200) 比 08:30 早去廉航 ($6,500) 便宜 300 元
+    evening_offer = make_offer(
+        airline_name="台灣虎航",
+        airline_code="IT",
+        carrier_type="lcc",
+        price=6200,
+        depart_time="19:40",
+    )
+    morning_offer = make_offer(
+        airline_name="樂桃航空",
+        airline_code="MM",
+        carrier_type="lcc",
+        price=6500,
+        depart_time="08:30",
+    )
+    res = evaluate_offers(
+        [evening_offer, morning_offer],
+        config=sample_config,
+        calendar=cal,
+        db=tmp_db,
+        now=now,
+    )
+    ev_eve = next(e for e in res.evaluated_offers if e.offer.airline_name == "台灣虎航")
+    ev_morn = next(e for e in res.evaluated_offers if e.offer.airline_name == "樂桃航空")
+
+    # 晚去不得搶佔 S 級（降為 A 級），早去為 S 級
+    assert ev_eve.tier == "A"
+    assert ev_morn.tier == "S"
+
+    # 即使兩張都進候選池（如同時傳航倒贏或同為 A 級），每城選 1 張時日間早去必須勝出
+    picked = select_top_deals_for_email([ev_eve, ev_morn], max_total=5, max_per_city=1, max_pto_days=3)
+    assert len(picked) == 1
+    assert picked[0].offer.airline_name == "樂桃航空"
+
+
+def test_parse_google_flights_html_drops_below_tax_floor_twd() -> None:
+    payload = [None] * 8
+    payload[2] = [[
+        _make_gf_entry("樂桃航空", 250, [9, 0]),    # 疑似美金誤抓或解析髒資料 (< NT$2,800)
+        _make_gf_entry("台灣虎航", 2799, [9, 30]),  # 剛好低於地板價
+        _make_gf_entry("星宇航空", 8800, [10, 0]),  # 正常含稅來回票價
+    ]]
+    html = f'<html><script class="ds:1">AF_initDataCallback({{key:"ds:1", data:{json.dumps(payload)}, sideChannel:{{}}}});</script></html>'
+    offers = parse_google_flights_html(
+        html,
+        origin="TPE",
+        dest="NRT",
+        dest_city_code="TYO",
+        dest_city_name="東京",
+        dest_country="JP",
+        depart_date=date(2027, 1, 15),
+        return_date=date(2027, 1, 19),
+        currency="TWD",
+        booking_url="https://www.google.com/travel/flights",
+        max_stops=0,
+    )
+    assert len(offers) == 1
+    assert offers[0].airline_name == "星宇航空"
+    assert offers[0].price == 8800
+
+
+def test_prod_config_120_day_window_valid() -> None:
+    prod_cfg = load_config(PROJECT_ROOT / "config.yaml")
+    assert prod_cfg.general.max_days_ahead == 120
+    cal = HolidayCalendar(prod_cfg.holidays, years=[2026, 2027])
+    tyo = prod_cfg.get_destination_by_code("TYO")
+    assert tyo is not None
+    wins = cal.generate_search_windows_for_destination(prod_cfg, tyo, today=date(2026, 12, 6))
+    assert max(dep for dep, _ in wins) > date(2026, 12, 6) + timedelta(days=90)
+    assert all(cal.count_pto_days(dep, ret) <= 3 for dep, ret in wins)
+
+
+# ---------------------------------------------------------------------------
+# 9. Google Flights Price Insights：沙盒解析、防張冠李戴、傳航打穿核彈與高檔防雷
+# ---------------------------------------------------------------------------
+def test_price_insights_sandbox_parsing_and_graceful_degradation() -> None:
+    # 1) 完整有效 payload[5]（含 62 天歷史陣列）應正確萃取純量並丟棄原陣列
+    payload = [None] * 8
+    payload[2] = [[_make_gf_entry("樂桃航空", 5514, [9, 0]), _make_gf_entry("中華航空", 10338, [10, 0])]]
+    payload[5] = [
+        1,
+        [None, 5514],
+        [None, 7152],
+        [None, 1638],
+        [None, 5600],
+        [None, 11000],
+        1,
+        None,
+        None,
+        None,
+        [[[1791302400000, 6899], [1791388800000, 5728], [1791475200000, 5514]]],
+    ]
+    html = f'<html><script class="ds:1">AF_initDataCallback({{key:"ds:1", data:{json.dumps(payload)}, sideChannel:{{}}}});</script></html>'
+    offers = parse_google_flights_html(
+        html,
+        origin="TPE",
+        dest="OKA",
+        dest_city_code="OKA",
+        dest_city_name="沖繩",
+        dest_country="JP",
+        depart_date=date(2027, 1, 15),
+        return_date=date(2027, 1, 18),
+        currency="TWD",
+        booking_url="https://www.google.com/travel/flights",
+        max_stops=0,
+    )
+    assert len(offers) == 2
+    ins = offers[0].price_insights
+    assert ins is not None
+    assert ins.price_level == 1
+    assert ins.current_low == 5514
+    assert ins.typical_price == 7152
+    assert ins.range_low == 5600 and ins.range_high == 11000
+    assert ins.hist_62d_min == 5514 and ins.hist_62d_median == 5728 and ins.hist_62d_max == 6899
+    assert ins.hist_62d_points == 3
+
+    # 2) 模擬 Google 改版位移（例如把 CO2 克數 180 放進 p5[1]）：必須靜默降級回傳 None，絕不影響抓票主流程
+    shifted = [None] * 8
+    shifted[2] = [[_make_gf_entry("星宇航空", 11800, [9, 0])]]
+    shifted[5] = [1, [None, 180], [None, 220], [None, 40], [None, 150], [None, 300]]
+    html_bad = f'<html><script class="ds:1">AF_initDataCallback({{key:"ds:1", data:{json.dumps(shifted)}, sideChannel:{{}}}});</script></html>'
+    offers_bad = parse_google_flights_html(
+        html_bad,
+        origin="TPE",
+        dest="NRT",
+        dest_city_code="TYO",
+        dest_city_name="東京",
+        dest_country="JP",
+        depart_date=date(2027, 1, 15),
+        return_date=date(2027, 1, 19),
+        currency="TWD",
+        booking_url="https://www.google.com/travel/flights",
+        max_stops=0,
+    )
+    assert len(offers_bad) == 1
+    assert offers_bad[0].price == 11800
+    assert offers_bad[0].price_insights is None
+
+
+def test_price_insights_scope_guard_fsc_breakthrough_and_high_warning(
+    sample_config: AppConfig,
+    tmp_db: FlightDatabase,
+    tmp_path: Path,
+) -> None:
+    from dataclasses import replace as dc_replace
+    from src.fetcher import PriceInsights
+
+    cal = HolidayCalendar(sample_config.holidays, years=[2026, 2027])
+    now = datetime(2026, 12, 6, 9, 0, 0, tzinfo=TAIPEI_TZ)
+
+    # 情境 A（防張冠李戴）：沖繩廉航 $5,514 觸底，同趟傳航 $10,338 不應繼承 Google 廉航「偏低」摘要
+    oka_ins = PriceInsights(
+        price_level=1,
+        current_low=5514,
+        typical_price=7152,
+        range_low=5600,
+        range_high=11000,
+        hist_62d_min=5514,
+        hist_62d_median=5728,
+        hist_62d_max=6899,
+        hist_62d_points=62,
+    )
+    oka_lcc = dc_replace(
+        make_offer(
+            dest="OKA", dest_city_code="OKA", dest_city_name="沖繩",
+            airline_name="樂桃航空", airline_code="MM", carrier_type="lcc", price=5514, depart_time="09:00",
+        ),
+        price_insights=oka_ins,
+    )
+    oka_fsc = dc_replace(
+        make_offer(
+            dest="OKA", dest_city_code="OKA", dest_city_name="沖繩",
+            airline_name="中華航空", airline_code="CI", carrier_type="fsc", price=10338, depart_time="09:30",
+        ),
+        price_insights=oka_ins,
+    )
+
+    # 情境 B（傳航打穿核彈訊號）：東京長榮裸價 $10,200 打穿 Google 典型低價下緣 $10,500（且低於傳航門檻 14,500）
+    nrt_ins = PriceInsights(
+        price_level=1,
+        current_low=9800,
+        typical_price=13429,
+        range_low=10500,
+        range_high=20500,
+        hist_62d_min=9172,
+        hist_62d_median=10964,
+        hist_62d_max=11751,
+        hist_62d_points=62,
+    )
+    nrt_lcc = dc_replace(
+        make_offer(airline_name="樂桃航空", airline_code="MM", carrier_type="lcc", price=9800, depart_time="09:00"),
+        price_insights=nrt_ins,
+    )
+    nrt_fsc = dc_replace(
+        make_offer(airline_name="長榮航空", airline_code="BR", carrier_type="fsc", price=10200, depart_time="08:50"),
+        price_insights=nrt_ins,
+    )
+
+    # 情境 C（純傳航高檔反向防雷）：松山羽田（無廉航）$19,794 雖低於平常 $20,812 但已逼近 62 天高點 $19,894
+    hnd_ins = PriceInsights(
+        price_level=2,
+        current_low=19794,
+        typical_price=20812,
+        range_low=16500,
+        range_high=34500,
+        hist_62d_min=15567,
+        hist_62d_median=18539,
+        hist_62d_max=19894,
+        hist_62d_points=62,
+    )
+    hnd_fsc = dc_replace(
+        make_offer(
+            origin="TSA", dest="HND", dest_city_code="TYO", dest_city_name="東京",
+            airline_name="全日空", airline_code="NH", carrier_type="fsc", price=19794, depart_time="13:30",
+        ),
+        price_insights=hnd_ins,
+    )
+
+    res = evaluate_offers([oka_lcc, oka_fsc, nrt_lcc, nrt_fsc, hnd_fsc], config=sample_config, calendar=cal, db=tmp_db, now=now)
+    by_name = {(e.offer.dest, e.offer.airline_name): e for e in res.evaluated_offers}
+
+    # 驗證 A：沖繩廉航獲得 Google 背書；同日沖繩華航絕不被亂貼廉航基準
+    assert "Google 偏低" in by_name[("OKA", "樂桃航空")].google_insight_note
+    assert "平常裸價 $7,152" in by_name[("OKA", "樂桃航空")].google_insight_note
+    assert by_name[("OKA", "中華航空")].google_insight_note == ""
+    assert by_name[("OKA", "中華航空")].is_google_fsc_breakthrough is False
+
+    # 驗證 B：東京長榮打穿 Google 典型低價下緣，升級 S 級並進 Email 與 HTML 看板
+    eva = by_name[("NRT", "長榮航空")]
+    assert eva.is_google_fsc_breakthrough is True
+    assert eva.tier == "S"
+    assert eva.should_notify is True
+    assert "傳航打穿 Google 典型低價" in eva.google_insight_note
+
+    # 驗證 C：松山羽田誠實標記高檔提醒
+    ana = by_name[("HND", "全日空")]
+    assert "近 62 天高檔" in ana.google_insight_note
+    assert "15,567" in ana.google_insight_note
+
+    # 驗證 Email 與 HTML 報表皆正確渲染 Google 白話摘要
+    mail_html = render_deal_email_html([eva], baggage_fee=2200)
+    assert "傳航打穿 Google 典型低價" in mail_html
+
+    report_html_path, _ = generate_reports(res, reports_dir=tmp_path / "rep", long_weekends=[], config=sample_config)
+    report_text = report_html_path.read_text(encoding="utf-8")
+    assert "傳航打穿 Google 典型低價" in report_text
+    assert "近 62 天高檔" in report_text
+

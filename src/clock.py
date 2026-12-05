@@ -65,6 +65,14 @@ def is_redeye_departure(time_str: str | None, start_hour: int = 0, end_hour: int
     return hour >= start_hour or hour < end_hour
 
 
+def is_evening_departure(time_str: str | None, start_hour: int = 18) -> bool:
+    """判斷起飛時間是否屬於晚去時段（預設 18:00–23:59）。缺失時間回傳 False。"""
+    hour = parse_time_hour(time_str)
+    if hour is None:
+        return False
+    return hour >= start_hour
+
+
 def classify_departure_slot(time_str: str | None) -> tuple[str, str]:
     """將去程起飛時間歸類為時段代碼與繁中標籤。"""
     hour = parse_time_hour(time_str)

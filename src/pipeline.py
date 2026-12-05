@@ -183,6 +183,14 @@ def run_scan_pipeline(
 
     failure_rate = (failed / total_queries) if total_queries > 0 else 0.0
     circuit_tripped = shared_fetcher.circuit_breaker.is_open
+    if all_offers:
+        insights_hits = sum(1 for o in all_offers if o.price_insights is not None)
+        logger.info(
+            "Google Price Insights 涵蓋：%d/%d 筆報價（%.1f%%）",
+            insights_hits,
+            len(all_offers),
+            (insights_hits / len(all_offers)) * 100.0,
+        )
 
     # 健康度守衛：全部抓取失敗或完全無報價且有錯誤時，保護舊 latest.html 不被覆蓋並發系統告警
     if total_queries > 0 and len(all_offers) == 0 and (failed > 0 or circuit_tripped):
