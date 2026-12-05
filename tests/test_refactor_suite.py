@@ -218,16 +218,22 @@ def test_fetcher_retries_on_blocked_page_and_trips_circuit_breaker(sample_config
     assert calls["n"] == 2
     assert res.status == "ok" and len(res.offers) == 1
 
-    # 2) 連續封鎖應觸發熔斷
-    cb = CircuitBreaker(cooldown_after_blocks=2, trip_threshold=3, sleep_fn=lambda _: None)
+    # 2) 連續封鎖查詢（以整筆查詢為單位計數，不因重試放大 3 倍）：達 cooldown 時觸發自適應降速，達上限才熔斷
+    limiter = GlobalRateLimiter(0.5, 1.0, sleep_fn=lambda _: None)
+    cb = CircuitBreaker(
+        cooldown_after_blocks=2,
+        trip_threshold=3,
+        sleep_fn=lambda _: None,
+        on_cooldown=lambda: limiter.slow_down(0.5),
+    )
     blocked_fetcher = GoogleFlightsFetcher(
         sample_config,
         sleep_fn=lambda _: None,
-        rate_limiter=GlobalRateLimiter(0, 0, sleep_fn=lambda _: None),
+        rate_limiter=limiter,
         circuit_breaker=cb,
         fetch_html_fn=lambda _q: blocked_html,
     )
-    r_trip = blocked_fetcher.fetch_route_result(
+    r1 = blocked_fetcher.fetch_route_result(
         origin="TPE",
         dest="NRT",
         dest_city_code="TYO",
@@ -236,8 +242,33 @@ def test_fetcher_retries_on_blocked_page_and_trips_circuit_breaker(sample_config
         depart_date=date(2027, 1, 15),
         return_date=date(2027, 1, 19),
     )
+    assert r1.status == "blocked"
+    assert cb.is_open is False  # 第 1 筆失敗即使重試 3 次也只記 1 次封鎖，不會誤熔斷
+
+    r2 = blocked_fetcher.fetch_route_result(
+        origin="TPE",
+        dest="NRT",
+        dest_city_code="TYO",
+        dest_city_name="東京",
+        dest_country="JP",
+        depart_date=date(2027, 1, 16),
+        return_date=date(2027, 1, 20),
+    )
+    assert r2.status == "blocked"
+    assert cb.is_open is False
+    assert limiter._min_interval >= 1.0  # 第 2 筆觸發冷卻並自適應降速
+
+    r3 = blocked_fetcher.fetch_route_result(
+        origin="TPE",
+        dest="NRT",
+        dest_city_code="TYO",
+        dest_city_name="東京",
+        dest_country="JP",
+        depart_date=date(2027, 1, 17),
+        return_date=date(2027, 1, 21),
+    )
     assert cb.is_open is True
-    assert r_trip.status == "circuit_open"
+    assert r3.status == "circuit_open"
 
 
 # ---------------------------------------------------------------------------

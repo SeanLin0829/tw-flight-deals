@@ -162,6 +162,17 @@ class GlobalRateLimiter:
         if wait_sec > 0:
             self._sleep(wait_sec)
 
+    def slow_down(self, extra_seconds: float = 0.5, max_cap: float = 4.0) -> None:
+        """自適應降速：遭遇連環軟封鎖冷卻後自動調高請求間隔，避免持續觸發 Google 限流。"""
+        with self._lock:
+            self._min_interval = min(max_cap, self._min_interval + extra_seconds)
+            self._max_interval = min(max_cap + 1.0, self._max_interval + extra_seconds)
+            logger.warning(
+                "已啟動自適應降速，全域請求間隔調整為 %.2f ~ %.2f 秒",
+                self._min_interval,
+                self._max_interval,
+            )
+
 
 class CircuitBreaker:
     """執行緒安全熔斷器：連續遭封鎖先觸發全域冷卻，達上限則熔斷剩餘查詢。"""
@@ -170,16 +181,18 @@ class CircuitBreaker:
         self,
         *,
         cooldown_after_blocks: int = 5,
-        trip_threshold: int = 15,
+        trip_threshold: int = 20,
         cooldown_min_seconds: float = 20.0,
         cooldown_max_seconds: float = 35.0,
         sleep_fn: Callable[[float], None] = time.sleep,
+        on_cooldown: Callable[[], None] | None = None,
     ) -> None:
         self._cooldown_after = max(1, cooldown_after_blocks)
         self._trip_threshold = max(self._cooldown_after + 1, trip_threshold)
         self._cooldown_min = cooldown_min_seconds
         self._cooldown_max = cooldown_max_seconds
         self._sleep = sleep_fn
+        self._on_cooldown = on_cooldown
         self._lock = threading.Lock()
         self._consecutive_blocks = 0
         self._total_blocks = 0
@@ -200,7 +213,7 @@ class CircuitBreaker:
             self._consecutive_blocks = 0
 
     def record_block(self) -> bool:
-        """記錄一次封鎖/限流事件；若觸發冷卻會暫停等待，若已熔斷回傳 True。"""
+        """記錄一次封鎖/限流查詢；觸發冷卻會全域暫停並通知降速，達上限才熔斷並回傳 True。"""
         pause_sec = 0.0
         with self._lock:
             self._consecutive_blocks += 1
@@ -208,7 +221,7 @@ class CircuitBreaker:
             if self._consecutive_blocks >= self._trip_threshold:
                 if not self._tripped:
                     logger.error(
-                        "連續遭遇 %d 次限流／封鎖，觸發熔斷器中止剩餘查詢！",
+                        "連續 %d 筆查詢遭遇限流／封鎖，觸發熔斷器中止剩餘查詢！",
                         self._consecutive_blocks,
                     )
                 self._tripped = True
@@ -216,11 +229,13 @@ class CircuitBreaker:
             if self._consecutive_blocks % self._cooldown_after == 0:
                 pause_sec = random.uniform(self._cooldown_min, self._cooldown_max)
                 logger.warning(
-                    "連續遭遇 %d 次封鎖／限流，自動全域冷卻 %.1f 秒...",
+                    "連續 %d 筆查詢遭遇封鎖／限流，自動全域冷卻 %.1f 秒並自適應降速...",
                     self._consecutive_blocks,
                     pause_sec,
                 )
         if pause_sec > 0:
+            if self._on_cooldown is not None:
+                self._on_cooldown()
             self._sleep(pause_sec)
         return False
 
@@ -450,6 +465,7 @@ class GoogleFlightsFetcher:
             cooldown_after_blocks=config.scanner.cooldown_after_blocks,
             trip_threshold=config.scanner.circuit_breaker_threshold,
             sleep_fn=sleep_fn,
+            on_cooldown=lambda: self._rate_limiter.slow_down(0.5),
         )
         self._custom_fetch_html = fetch_html_fn
         self._thread_local = threading.local()
@@ -459,21 +475,26 @@ class GoogleFlightsFetcher:
         return self._circuit_breaker
 
     def _get_thread_client(self) -> Any:
+        # 停用跨查詢 Cookie 累積（cookie_store=False）並每 20 次請求定期輪換連線，避免 session 軟封鎖污染
         client = getattr(self._thread_local, "client", None)
-        if client is None and _PRIMP_CLIENT_CLS is not None:
+        uses = getattr(self._thread_local, "uses", 0)
+        if (client is None or uses >= 20) and _PRIMP_CLIENT_CLS is not None:
             client = _PRIMP_CLIENT_CLS(
                 impersonate="chrome_145",
                 impersonate_os="macos",
                 referer=True,
-                cookie_store=True,
+                cookie_store=False,
                 timeout=self.config.scanner.request_timeout_seconds,
             )
             self._thread_local.client = client
+            self._thread_local.uses = 0
+        self._thread_local.uses = getattr(self._thread_local, "uses", 0) + 1
         return client
 
     def _reset_thread_client(self) -> None:
         if hasattr(self._thread_local, "client"):
             delattr(self._thread_local, "client")
+        self._thread_local.uses = 0
 
     def _default_fetch_html(self, query: Any) -> str:
         client = self._get_thread_client()
@@ -574,6 +595,8 @@ class GoogleFlightsFetcher:
             except (RateLimitError, BlockedPageError) as exc:
                 last_err = exc
                 last_blocked = True
+                # 軟封鎖／空腳本頁也立刻重置該執行緒的 HTTP Client，根除 session 污染
+                self._reset_thread_client()
                 logger.warning(
                     "查詢遭封鎖／限流 (%s->%s %s~%s) 第 %d/%d 次：%s",
                     origin,
@@ -584,8 +607,6 @@ class GoogleFlightsFetcher:
                     max_attempts,
                     exc,
                 )
-                if self._circuit_breaker.record_block():
-                    return FetchResult(offers=[], status="circuit_open", error_message=str(exc))
             except Exception as exc:  # noqa: BLE001
                 last_err = exc
                 last_blocked = False
@@ -604,6 +625,10 @@ class GoogleFlightsFetcher:
                 # 指數退避 + Full Jitter，避免並發重試同步撞牆
                 backoff_cap = min(30.0, 2.5 * (2**attempt))
                 self._sleep(random.uniform(1.0, max(1.5, backoff_cap)))
+
+        # 僅在整筆查詢重試皆失敗後才向熔斷器計數 1 次（避免單筆查詢重試 3 次就放大成 3 次封鎖）
+        if last_blocked and self._circuit_breaker.record_block():
+            return FetchResult(offers=[], status="circuit_open", error_message=str(last_err or ""))
 
         logger.error(
             "放棄查詢 (%s->%s %s~%s)，最後錯誤：%s",

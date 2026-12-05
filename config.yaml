@@ -27,17 +27,17 @@ general:
   redeye_end_hour: 6
 
 scanner:
-  # 並行查詢數（搭配全域節流與熔斷保護，兼顧速度與防限流）
-  concurrency: 3
-  # 全域節流延遲區間（秒，平均 ~0.7s/req ≈ 每秒 1.4 次，468 次查詢約 5~6 分鐘完成）
-  delay_min_seconds: 0.45
-  delay_max_seconds: 0.95
-  # 單次查詢重試次數（遇 429 / 5xx / 封鎖頁將自動指數退避重試）
+  # 並行查詢數（雲端 IP 建議 2，搭配無 Cookie 輪換與自適應降速穩定跑完 468 次查詢）
+  concurrency: 2
+  # 全域節流延遲區間（秒，平均 ~1.05s/req，468 次查詢約 8~9 分鐘；遇連環封鎖將自動降速）
+  delay_min_seconds: 0.75
+  delay_max_seconds: 1.35
+  # 單次查詢重試次數（遇 429 / 5xx / 封鎖頁將自動重置連線並指數退避重試）
   max_retries: 2
-  # 單次 HTTP 請求逾時（秒）與熔斷保護
+  # 單次 HTTP 請求逾時（秒）與熔斷保護（連續失敗查詢筆數）
   request_timeout_seconds: 15.0
   cooldown_after_blocks: 5
-  circuit_breaker_threshold: 15
+  circuit_breaker_threshold: 20
   # 全域預設取樣（當某城市未設定 scan_combos 時生效）
   weekday_sample_days: []      # 0=週一, 1=週二, 2=週三, 3=週四, 4=週五, 5=週六, 6=週日
   weekend_sample_days: [4]
