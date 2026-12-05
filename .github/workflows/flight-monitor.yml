@@ -1,10 +1,7 @@
 name: Taipei JP-KR Flight Deals Monitor
 
 on:
-  schedule:
-    # 台灣時間 (UTC+8) 每日 07:23 與 21:17（避開 UTC 00:xx 全球跨日尖峰與整點塞車）
-    - cron: "23 23 * * *"
-    - cron: "17 13 * * *"
+  # 已全面改由 Google Apps Script 定時觸發 workflow_dispatch（避免 GitHub cron 延遲與 60 天停用）
   workflow_dispatch:
     inputs:
       cities:
@@ -106,7 +103,7 @@ jobs:
           echo "Persisted data/flight_prices.db to db-snapshot release asset."
 
       - name: Prepare GitHub Pages dashboard bundle
-        if: success() && hashFiles('reports/latest.html') != ''
+        if: success() && inputs.cities == '' && hashFiles('reports/latest.html') != ''
         run: |
           mkdir -p _site
           cp reports/latest.html _site/index.html
