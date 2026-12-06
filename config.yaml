@@ -27,11 +27,11 @@ general:
   redeye_end_hour: 6
 
 scanner:
-  # 並行查詢數（雲端 IP 建議 2，搭配無 Cookie 輪換與自適應降速穩定跑完 468 次查詢）
+  # 並行查詢數（雲端分片已改為單 IP 單線程 concurrency=1；本機單機預設 2）
   concurrency: 2
-  # 全域節流延遲區間（秒，平均 ~1.05s/req，468 次查詢約 8~9 分鐘；遇連環封鎖將自動降速）
-  delay_min_seconds: 0.75
-  delay_max_seconds: 1.35
+  # 全域節流延遲區間（秒，單線程約 0.9~1.5s/req，每片 ~100 筆約 3 分鐘跑完）
+  delay_min_seconds: 0.90
+  delay_max_seconds: 1.50
   # 單次查詢重試次數（遇 429 / 5xx / 封鎖頁將自動重置連線並指數退避重試）
   max_retries: 2
   # 單次 HTTP 請求逾時（秒）與熔斷保護（連續失敗查詢筆數）

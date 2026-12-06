@@ -7,6 +7,7 @@ import logging
 import random
 import threading
 import time
+from collections import deque
 from dataclasses import dataclass, replace
 from datetime import date
 from typing import Any, Callable
@@ -20,7 +21,11 @@ from src.config_loader import AppConfig
 
 logger = logging.getLogger(__name__)
 
-_GOOGLE_FLIGHTS_URL = "https://www.google.com/travel/flights"
+_GOOGLE_FLIGHTS_URL = "https://www.google.com/travel/flights/search"
+_GOOGLE_FLIGHTS_WARMUP_URL = "https://www.google.com/travel/flights"
+_DEFAULT_HEADERS = {
+    "Accept-Language": "zh-TW,zh;q=0.9,en-US;q=0.8,en;q=0.7",
+}
 _PRIMP_CLIENT_CLS = fetch_flights_html.__globals__.get("Client")
 # 台北來回日韓兩地機場稅＋燃油附加費地板價防呆（過濾美金誤抓或 HTML 解析髒資料）
 _MIN_VALID_ROUNDTRIP_PRICE_TWD = 2800
@@ -184,7 +189,7 @@ class GlobalRateLimiter:
         if wait_sec > 0:
             self._sleep(wait_sec)
 
-    def slow_down(self, extra_seconds: float = 0.5, max_cap: float = 4.0) -> None:
+    def slow_down(self, extra_seconds: float = 0.5, max_cap: float = 2.5) -> None:
         """自適應降速：遭遇連環軟封鎖冷卻後自動調高請求間隔，避免持續觸發 Google 限流。"""
         with self._lock:
             self._min_interval = min(max_cap, self._min_interval + extra_seconds)
@@ -195,9 +200,17 @@ class GlobalRateLimiter:
                 self._max_interval,
             )
 
+    def pause_for(self, seconds: float) -> None:
+        """真全域暫停：推進所有執行緒共享的下一次允許時間，避免單執行緒休眠、他執行緒照打。"""
+        if seconds <= 0:
+            return
+        with self._lock:
+            now = self._monotonic()
+            self._next_allowed = max(now, self._next_allowed) + seconds
+
 
 class CircuitBreaker:
-    """執行緒安全熔斷器：連續遭封鎖先觸發全域冷卻，達上限則熔斷剩餘查詢。"""
+    """執行緒安全熔斷器：支援冷啟動探針、滑動視窗快速棄髒 IP 與傳統連續封鎖熔斷。"""
 
     def __init__(
         self,
@@ -206,30 +219,48 @@ class CircuitBreaker:
         trip_threshold: int = 20,
         soft_cooldown_after: int = 5,
         soft_trip_threshold: int = 25,
+        probe_size: int = 12,
+        probe_fail_ratio: float = 0.60,
+        window_size: int = 20,
+        window_fail_ratio: float = 0.65,
         cooldown_min_seconds: float = 20.0,
         cooldown_max_seconds: float = 35.0,
         sleep_fn: Callable[[float], None] = time.sleep,
         on_cooldown: Callable[[], None] | None = None,
+        on_pause: Callable[[float], None] | None = None,
     ) -> None:
         self._cooldown_after = max(1, cooldown_after_blocks)
         self._trip_threshold = max(self._cooldown_after + 1, trip_threshold)
         self._soft_cooldown_after = max(2, soft_cooldown_after)
         self._soft_trip_threshold = max(self._soft_cooldown_after + 1, soft_trip_threshold)
+        self._probe_size = max(0, probe_size)
+        self._probe_fail_ratio = probe_fail_ratio
+        self._window_size = max(1, window_size)
+        self._window_fail_ratio = window_fail_ratio
         self._cooldown_min = cooldown_min_seconds
         self._cooldown_max = cooldown_max_seconds
         self._sleep = sleep_fn
         self._on_cooldown = on_cooldown
+        self._on_pause = on_pause
         self._lock = threading.Lock()
         self._consecutive_blocks = 0
         self._total_blocks = 0
         self._consecutive_soft_errors = 0
         self._total_soft_errors = 0
+        self._total_outcomes = 0
+        self._recent_outcomes: deque[bool] = deque(maxlen=self._window_size)
         self._tripped = False
+        self._trip_reason = ""
 
     @property
     def is_open(self) -> bool:
         with self._lock:
             return self._tripped
+
+    @property
+    def trip_reason(self) -> str:
+        with self._lock:
+            return self._trip_reason
 
     @property
     def total_blocks(self) -> int:
@@ -241,24 +272,51 @@ class CircuitBreaker:
         with self._lock:
             return self._total_soft_errors
 
+    def _check_window_trip_locked(self) -> bool:
+        """在鎖內檢核冷啟動探針與滑動視窗失敗率，迅速識別髒 IP 避免龜速空磨。"""
+        n = len(self._recent_outcomes)
+        fails = sum(1 for failed in self._recent_outcomes if failed)
+        if self._probe_size > 0 and self._total_outcomes == self._probe_size:
+            ratio = fails / self._probe_size
+            if ratio >= self._probe_fail_ratio:
+                self._tripped = True
+                self._trip_reason = f"冷啟動探針失敗率過高 ({fails}/{self._probe_size} = {ratio * 100:.0f}%)"
+                logger.error("觸發冷啟動探針秒棄髒 IP：%s，中止剩餘查詢交由新 IP 補抓！", self._trip_reason)
+                return True
+        if n >= self._window_size:
+            ratio = fails / n
+            if ratio >= self._window_fail_ratio:
+                self._tripped = True
+                self._trip_reason = f"滑動視窗失敗率過高 ({fails}/{n} = {ratio * 100:.0f}%)"
+                logger.error("觸發滑動視窗熔斷秒棄髒 IP：%s，中止剩餘查詢交由新 IP 補抓！", self._trip_reason)
+                return True
+        return False
+
     def record_success(self) -> None:
         with self._lock:
             self._consecutive_blocks = 0
             self._consecutive_soft_errors = 0
+            self._total_outcomes += 1
+            self._recent_outcomes.append(False)
 
     def record_soft_throttle(self) -> str:
         """記錄一次 Google 後端 errorHasStatus（靜默軟限流）。
 
+        - 先檢查冷啟動探針與滑動視窗失敗率，達標立刻回傳 'tripped' 秒棄髒 IP。
         - 偶發 1~(soft_cooldown_after-1) 次：回傳 'ok'，不降速、不計封鎖。
-        - 連續達 soft_cooldown_after 倍數：觸發全域冷卻休息與降速，回傳 'cooldown'。
-        - 連續達 soft_trip_threshold：認定該 IP 已被軟限流打死，開啟熔斷並回傳 'tripped'。
+        - 連續達 soft_cooldown_after 倍數：觸發真全域冷卻與降速，回傳 'cooldown'。
         """
         pause_sec = 0.0
         with self._lock:
             self._consecutive_soft_errors += 1
             self._total_soft_errors += 1
+            self._total_outcomes += 1
+            self._recent_outcomes.append(True)
+            if self._check_window_trip_locked():
+                return "tripped"
             if self._consecutive_soft_errors >= self._soft_trip_threshold:
                 if not self._tripped:
+                    self._trip_reason = f"連續 {self._consecutive_soft_errors} 筆查詢回傳 errorHasStatus"
                     logger.error(
                         "連續 %d 筆查詢回傳 errorHasStatus（Google 靜默軟限流），觸發保護性熔斷中止剩餘查詢！",
                         self._consecutive_soft_errors,
@@ -273,6 +331,8 @@ class CircuitBreaker:
                     pause_sec,
                 )
         if pause_sec > 0:
+            if self._on_pause is not None:
+                self._on_pause(pause_sec)
             if self._on_cooldown is not None:
                 self._on_cooldown()
             self._sleep(pause_sec)
@@ -280,13 +340,18 @@ class CircuitBreaker:
         return "ok"
 
     def record_block(self) -> bool:
-        """記錄一次封鎖/限流查詢；觸發冷卻會全域暫停並通知降速，達上限才熔斷並回傳 True。"""
+        """記錄一次封鎖/限流查詢；觸發真全域冷卻並通知降速，達上限或滑動視窗超標則熔斷回傳 True。"""
         pause_sec = 0.0
         with self._lock:
             self._consecutive_blocks += 1
             self._total_blocks += 1
+            self._total_outcomes += 1
+            self._recent_outcomes.append(True)
+            if self._check_window_trip_locked():
+                return True
             if self._consecutive_blocks >= self._trip_threshold:
                 if not self._tripped:
+                    self._trip_reason = f"連續 {self._consecutive_blocks} 筆查詢遭封鎖／限流"
                     logger.error(
                         "連續 %d 筆查詢遭遇限流／封鎖，觸發熔斷器中止剩餘查詢！",
                         self._consecutive_blocks,
@@ -301,6 +366,8 @@ class CircuitBreaker:
                     pause_sec,
                 )
         if pause_sec > 0:
+            if self._on_pause is not None:
+                self._on_pause(pause_sec)
             if self._on_cooldown is not None:
                 self._on_cooldown()
             self._sleep(pause_sec)
@@ -308,18 +375,34 @@ class CircuitBreaker:
 
 
 def _parse_time_tuple(value: list[int | None] | None) -> str:
-    """解析 [hour, minute] 時間 tuple；缺失或無效時回傳 '--:--'，絕不誤轉為 '00:00' 紅眼。"""
+    """解析 Google Flights [hour, minute] 時間 tuple。
+
+    Google Protobuf-JSON 會把整數 0 壓縮為 null：
+    - `[8]` 表示 `08:00`
+    - `[None, 30]` 表示 `00:30`（修正 00:01~00:59 午夜紅眼穿透漏洞）
+    - `None`、`[]`、`[None]`、`[None, None]` 則視為真正缺失回傳 `--:--`
+    """
     if not value or not isinstance(value, (list, tuple)):
         return "--:--"
     raw_hour = value[0] if len(value) >= 1 else None
+    raw_min = value[1] if len(value) >= 2 else None
+    if raw_hour is None and raw_min is None:
+        return "--:--"
     if raw_hour is None:
-        return "--:--"
-    raw_min = value[1] if len(value) >= 2 and value[1] is not None else 0
-    try:
-        hour = int(raw_hour)
-        minute = int(raw_min)
-    except (TypeError, ValueError):
-        return "--:--"
+        if isinstance(raw_min, bool) or not isinstance(raw_min, int):
+            return "--:--"
+        hour = 0
+        minute = raw_min
+    else:
+        if isinstance(raw_hour, bool) or not isinstance(raw_hour, int):
+            return "--:--"
+        hour = raw_hour
+        if raw_min is None:
+            minute = 0
+        elif isinstance(raw_min, bool) or not isinstance(raw_min, int):
+            return "--:--"
+        else:
+            minute = raw_min
     if not (0 <= hour <= 23 and 0 <= minute <= 59):
         return "--:--"
     return f"{hour:02d}:{minute:02d}"
@@ -642,6 +725,8 @@ class GoogleFlightsFetcher:
         rate_limiter: GlobalRateLimiter | None = None,
         circuit_breaker: CircuitBreaker | None = None,
         fetch_html_fn: Callable[[Any], str] | None = None,
+        retry_transient_data: bool = True,
+        warmup_session: bool = True,
     ) -> None:
         self.config = config
         self._sleep = sleep_fn
@@ -655,8 +740,11 @@ class GoogleFlightsFetcher:
             trip_threshold=config.scanner.circuit_breaker_threshold,
             sleep_fn=sleep_fn,
             on_cooldown=lambda: self._rate_limiter.slow_down(0.5),
+            on_pause=self._rate_limiter.pause_for,
         )
         self._custom_fetch_html = fetch_html_fn
+        self._retry_transient_data = retry_transient_data
+        self._warmup_session = warmup_session
         self._thread_local = threading.local()
 
     @property
@@ -664,10 +752,9 @@ class GoogleFlightsFetcher:
         return self._circuit_breaker
 
     def _get_thread_client(self) -> Any:
-        # 正常保留瀏覽器 session Cookie（減少觸發 /sgsync），但每 20 次定期輪換且遇封鎖立刻重置避免污染
+        # 長 Session 保留合法 Cookie（避免每 20 次硬切或誤刪 Cookie 誘發 /sgsync），僅於真正 403/429//sgsync 時重建
         client = getattr(self._thread_local, "client", None)
-        uses = getattr(self._thread_local, "uses", 0)
-        if (client is None or uses >= 20) and _PRIMP_CLIENT_CLS is not None:
+        if client is None and _PRIMP_CLIENT_CLS is not None:
             client = _PRIMP_CLIENT_CLS(
                 impersonate="chrome_145",
                 impersonate_os="macos",
@@ -675,15 +762,21 @@ class GoogleFlightsFetcher:
                 cookie_store=True,
                 timeout=self.config.scanner.request_timeout_seconds,
             )
+            if self._warmup_session and self._custom_fetch_html is None:
+                try:
+                    client.get(
+                        _GOOGLE_FLIGHTS_WARMUP_URL,
+                        params={"hl": "zh-TW", "curr": self.config.general.currency},
+                        headers=_DEFAULT_HEADERS,
+                    )
+                except Exception:  # noqa: BLE001
+                    pass
             self._thread_local.client = client
-            self._thread_local.uses = 0
-        self._thread_local.uses = getattr(self._thread_local, "uses", 0) + 1
         return client
 
     def _reset_thread_client(self) -> None:
         if hasattr(self._thread_local, "client"):
             delattr(self._thread_local, "client")
-        self._thread_local.uses = 0
 
     def _default_fetch_html(self, query: Any) -> str:
         client = self._get_thread_client()
@@ -692,7 +785,7 @@ class GoogleFlightsFetcher:
 
         params = query.params() if hasattr(query, "params") else {"q": str(query)}
         try:
-            res = client.get(_GOOGLE_FLIGHTS_URL, params=params)
+            res = client.get(_GOOGLE_FLIGHTS_URL, params=params, headers=_DEFAULT_HEADERS)
         except Exception as exc:  # noqa: BLE001
             self._reset_thread_client()
             raise TransientFetchError(f"HTTP 請求逾時或連線錯誤：{exc}") from exc
@@ -783,12 +876,11 @@ class GoogleFlightsFetcher:
                 self._circuit_breaker.record_success()
                 return FetchResult(offers=offers, status="ok" if offers else "empty")
             except TransientDataError as exc:
-                # Google 後端 errorHasStatus：立刻清除可能遭標記的 Cookie，偶發最多輕量重試 1 次；
-                # 連續多次發生則由熔斷器判定為靜默軟限流並觸發冷卻降速
+                # Google 後端 errorHasStatus：不刪除合法 Cookie（避免誘發 /sgsync 死循環）；
+                # 雲端分片模式（retry_transient_data=False）零即時重試，直接交給下一輪新 IP 補抓
                 last_err = exc
                 last_blocked = False
                 last_transient_data = True
-                self._reset_thread_client()
                 logger.warning(
                     "Google 後端暫無資料 (%s->%s %s~%s) 第 %d 次：%s",
                     origin,
@@ -798,7 +890,7 @@ class GoogleFlightsFetcher:
                     attempt + 1,
                     exc,
                 )
-                if attempt >= 1:
+                if (not self._retry_transient_data) or attempt >= 1:
                     break
                 self._sleep(random.uniform(0.8, 1.6))
                 continue

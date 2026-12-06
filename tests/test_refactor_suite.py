@@ -146,15 +146,18 @@ def _make_gf_entry(airline: str, price: int, dep_hm: list[int | None] | None, ar
 def test_missing_time_not_redeye_and_redeye_filtered_before_dedup() -> None:
     assert _parse_time_tuple(None) == "--:--"
     assert _parse_time_tuple([]) == "--:--"
-    assert _parse_time_tuple([None, 30]) == "--:--"
+    assert _parse_time_tuple([None, None]) == "--:--"
+    assert _parse_time_tuple([None, 30]) == "00:30"
+    assert is_redeye_departure("00:30") is True
     assert _parse_time_tuple([25, 0]) == "--:--"
     assert is_redeye_departure("--:--") is False
     assert classify_departure_slot("--:--") == ("unknown", "", False)
 
-    # 同一家航空同時有 02:25 紅眼 ($6,000)、09:00 早去 ($7,800)、18:30 晚去 ($7,200)
+    # 同一家航空同時有 02:25 紅眼 ($6,000)、00:10 午夜紅眼 [None, 10] ($5,800)、09:00 早去 ($7,800)、18:30 晚去 ($7,200)
     payload = [None] * 8
     payload[2] = [[
         _make_gf_entry("樂桃航空", 6000, [2, 25]),
+        _make_gf_entry("樂桃航空", 5800, [None, 10]),
         _make_gf_entry("樂桃航空", 7800, [9, 0]),
         _make_gf_entry("樂桃航空", 7200, [18, 30]),
         _make_gf_entry("星宇航空", 11500, None),  # 缺失時間不應被當成紅眼刪除
@@ -1037,7 +1040,7 @@ def test_consecutive_error_has_status_triggers_cooldown_slowdown_and_breaker(sam
 
     fetcher._reset_thread_client = tracked_reset  # type: ignore[method-assign]
 
-    # 第 1~2 筆：偶發 errorHasStatus，只清 Cookie 不觸發降速
+    # 第 1~2 筆：偶發 errorHasStatus，保留既有 Cookie（不亂重置誘發 /sgsync）且不觸發降速
     for day in (10, 11):
         res = fetcher.fetch_route_result(
             origin="TPE", dest="NRT", dest_city_code="TYO", dest_city_name="東京", dest_country="JP",
@@ -1045,7 +1048,7 @@ def test_consecutive_error_has_status_triggers_cooldown_slowdown_and_breaker(sam
         )
         assert res.status == "error"
     assert limiter._min_interval == 0.5
-    assert reset_calls["n"] >= 4  # 每次失敗重試都清 Cookie
+    assert reset_calls["n"] == 0  # 不應因 errorHasStatus 刪 Cookie 誘發 /sgsync 死循環
 
     # 第 3 筆（達 soft_cooldown_after=3）：觸發冷卻與自適應降速，但尚未熔斷
     res3 = fetcher.fetch_route_result(
@@ -1151,4 +1154,153 @@ def test_shard_dump_and_merge_pipeline_preserves_insights_and_stats(
     assert oka_ev.google_hist_62d_min == 5514
     assert "Google 偏低" in oka_ev.google_insight_note
     assert summary.html_path is not None and summary.html_path.exists()
+
+
+# ---------------------------------------------------------------------------
+# 11. 冷啟動探針秒棄髒 IP、Task 級 6 分片、條件式補抓歸約與 <80% 保護舊報表
+# ---------------------------------------------------------------------------
+def test_cold_start_probe_trips_even_with_intermittent_successes() -> None:
+    paused: list[float] = []
+    limiter = GlobalRateLimiter(0.5, 1.0, sleep_fn=lambda _: None, monotonic_fn=lambda: 100.0)
+    orig_pause = limiter.pause_for
+
+    def spy_pause(sec: float) -> None:
+        paused.append(sec)
+        orig_pause(sec)
+
+    cb = CircuitBreaker(
+        cooldown_after_blocks=5,
+        trip_threshold=20,
+        soft_cooldown_after=5,
+        soft_trip_threshold=25,
+        probe_size=12,
+        probe_fail_ratio=0.60,
+        window_size=20,
+        window_fail_ratio=0.65,
+        sleep_fn=lambda _: None,
+        on_pause=spy_pause,
+    )
+    # 模擬壞 IP：前 12 筆裡偶爾夾雜 4 筆成功（連續計數不斷歸零），仍有 8/12 = 66.7% 失敗 -> 第 12 筆立刻熔斷！
+    pattern = [True, True, False, True, True, False, True, True, False, True, False, True]
+    for idx, is_fail in enumerate(pattern):
+        if is_fail:
+            action = cb.record_soft_throttle()
+            if idx == len(pattern) - 1:
+                assert action == "tripped"
+            else:
+                assert action != "tripped"
+        else:
+            cb.record_success()
+    assert cb.is_open is True
+    assert "冷啟動探針" in cb.trip_reason
+
+    # 驗證 pause_for 真全域暫停確實推進 _next_allowed
+    limiter.pause_for(25.0)
+    assert limiter._next_allowed >= 125.0
+
+
+def test_task_level_six_sharding_backfill_reduction_and_low_coverage_guard(
+    sample_config: AppConfig,
+    tmp_db: FlightDatabase,
+    tmp_path: Path,
+) -> None:
+    from src.pipeline import (
+        FetchBatchResult,
+        build_scan_tasks,
+        dump_fetch_batch,
+        load_tasks_file,
+        prepare_backfill_plan,
+        run_merge_pipeline,
+    )
+
+    cal = HolidayCalendar(sample_config.holidays, years=[2026, 2027])
+    all_tasks = build_scan_tasks(sample_config, cal, sample_config.destinations, today=date(2026, 12, 6), max_windows=3, shuffle=False)
+    shards = [
+        build_scan_tasks(
+            sample_config, cal, sample_config.destinations,
+            today=date(2026, 12, 6), max_windows=3, shuffle=False, shard_index=i, shard_total=6,
+        )
+        for i in range(6)
+    ]
+    flattened = [t for s in shards for t in s]
+    assert len(flattened) == len(all_tasks)
+    assert set(flattened) == set(all_tasks)
+
+    # 模擬 Round 1 失敗 2/4 筆（50%），啟動 Backfill，Round 2 補回 2 筆 -> 歸約後覆蓋率 100%！
+    t0 = datetime(2026, 12, 6, 7, 10, 0, tzinfo=TAIPEI_TZ)
+    r1_shard = tmp_path / "r1.json"
+    dump_fetch_batch(
+        FetchBatchResult(
+            started_at=t0,
+            finished_at=t0 + timedelta(seconds=60),
+            queries_planned=4,
+            queries_executed=4,
+            queries_failed=2,
+            blocked_count=0,
+            circuit_tripped=False,
+            error_samples=["err1"],
+            offers=[make_offer(airline_name="長榮航空", price=10500)],
+            succeeded_tasks=["TPE|NRT|2027-01-15|2027-01-19", "TPE|NRT|2027-01-22|2027-01-26"],
+            failed_tasks=[
+                {
+                    "origin": "TPE", "dest": "OKA", "dest_city_code": "OKA",
+                    "dest_city_name": "沖繩", "dest_country": "JP",
+                    "depart_date": "2027-01-15", "return_date": "2027-01-18",
+                },
+                {
+                    "origin": "TPE", "dest": "OKA", "dest_city_code": "OKA",
+                    "dest_city_name": "沖繩", "dest_country": "JP",
+                    "depart_date": "2027-01-22", "return_date": "2027-01-25",
+                },
+            ],
+        ),
+        r1_shard,
+    )
+    bf_dir = tmp_path / "backfill"
+    plan = prepare_backfill_plan([r1_shard], bf_dir)
+    assert plan["should_backfill"] is True
+    assert plan["failed_count"] == 2
+    assert plan["shard_count"] == 1
+    bf_tasks = load_tasks_file(bf_dir / "tasks-0.json")
+    assert len(bf_tasks) == 2
+
+    # Round 2 補回全部 2 筆
+    r2_shard = tmp_path / "r2.json"
+    dump_fetch_batch(
+        FetchBatchResult(
+            started_at=t0 + timedelta(seconds=70),
+            finished_at=t0 + timedelta(seconds=90),
+            queries_planned=2,
+            queries_executed=2,
+            queries_failed=0,
+            blocked_count=0,
+            circuit_tripped=False,
+            error_samples=[],
+            offers=[
+                make_offer(
+                    dest="OKA", dest_city_code="OKA", dest_city_name="沖繩",
+                    airline_name="樂桃航空", carrier_type="lcc", price=5500,
+                )
+            ],
+            succeeded_tasks=["TPE|OKA|2027-01-15|2027-01-18", "TPE|OKA|2027-01-22|2027-01-25"],
+            failed_tasks=[],
+        ),
+        r2_shard,
+    )
+    summary_ok = run_merge_pipeline(
+        sample_config, shard_paths=[r1_shard, r2_shard], no_email=True, dry_run=False, today=date(2026, 12, 6), db=tmp_db
+    )
+    assert summary_ok.queries_planned == 4
+    assert summary_ok.queries_failed == 0
+    assert summary_ok.status == "ok"
+    assert (sample_config.paths.reports_dir / "latest.html").exists()
+
+    # 覆蓋率 < 80% 保護測試：僅傳入 r1_shard（50% 覆蓋）不可覆蓋既有的 latest.html
+    latest_file = sample_config.paths.reports_dir / "latest.html"
+    latest_file.write_text("KEEP_GOOD_LATEST", encoding="utf-8")
+    summary_low = run_merge_pipeline(
+        sample_config, shard_paths=[r1_shard], no_email=True, dry_run=False, today=date(2026, 12, 6), db=tmp_db
+    )
+    assert summary_low.status == "degraded"
+    assert latest_file.read_text(encoding="utf-8") == "KEEP_GOOD_LATEST"
 

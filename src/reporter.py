@@ -1843,6 +1843,7 @@ def generate_reports(
     generated_at: datetime | None = None,
     config: AppConfig | None = None,
     lcc_baggage_estimate_twd: int | None = None,
+    update_latest: bool = True,
 ) -> tuple[Path, Path]:
     """產出 Dusk 暮色攝影沉浸風格輕量 HTML 報表（正規化 JSON、原子寫入、自動清理舊報表）與 Excel 相容 CSV。"""
     reports_dir.mkdir(parents=True, exist_ok=True)
@@ -2000,7 +2001,8 @@ def generate_reports(
         payload_json=_safe_json_for_script(payload),
     )
     _atomic_write_text(html_path, rendered, encoding="utf-8")
-    _atomic_write_text(latest_html, rendered, encoding="utf-8")
+    if update_latest:
+        _atomic_write_text(latest_html, rendered, encoding="utf-8")
 
     csv_lines: list[list[Any]] = [
         [
@@ -2068,7 +2070,8 @@ def generate_reports(
     writer.writerows(csv_lines)
     csv_text = csv_buf.getvalue()
     _atomic_write_text(csv_path, csv_text, encoding="utf-8-sig")
-    _atomic_write_text(latest_csv, csv_text, encoding="utf-8-sig")
+    if update_latest:
+        _atomic_write_text(latest_csv, csv_text, encoding="utf-8-sig")
 
     _prune_old_reports(reports_dir, keep_count=keep_count)
     return html_path, csv_path

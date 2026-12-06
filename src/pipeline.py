@@ -7,7 +7,7 @@ import logging
 import random
 import threading
 from concurrent.futures import ThreadPoolExecutor, as_completed
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, field
 from datetime import date, datetime, timedelta
 from pathlib import Path
 from typing import Any, Callable
@@ -53,6 +53,48 @@ class ScanRunSummary:
         return max(0, int((self.finished_at - self.started_at).total_seconds()))
 
 
+ScanTask = tuple[str, str, str, str, str, date, date]
+_MIN_COVERAGE_FOR_LATEST_HTML = 0.80
+
+
+def _task_key(origin: str, dest: str, dep: date | str, ret: date | str) -> str:
+    dep_s = dep.isoformat() if isinstance(dep, date) else str(dep)
+    ret_s = ret.isoformat() if isinstance(ret, date) else str(ret)
+    return f"{origin.upper()}|{dest.upper()}|{dep_s}|{ret_s}"
+
+
+def _serialize_task(task: ScanTask) -> dict[str, str]:
+    origin, dest, city_code, city_name, country, dep, ret = task
+    return {
+        "origin": origin,
+        "dest": dest,
+        "dest_city_code": city_code,
+        "dest_city_name": city_name,
+        "dest_country": country,
+        "depart_date": dep.isoformat(),
+        "return_date": ret.isoformat(),
+    }
+
+
+def _deserialize_task(raw: dict[str, Any]) -> ScanTask:
+    return (
+        str(raw["origin"]),
+        str(raw["dest"]),
+        str(raw["dest_city_code"]),
+        str(raw["dest_city_name"]),
+        str(raw["dest_country"]),
+        date.fromisoformat(str(raw["depart_date"])),
+        date.fromisoformat(str(raw["return_date"])),
+    )
+
+
+def load_tasks_file(path: Path) -> list[ScanTask]:
+    """讀取補抓任務清單 JSON（供 --tasks-file 換新 IP 精準補抓）。"""
+    raw = json.loads(path.read_text(encoding="utf-8"))
+    items = raw.get("tasks", raw) if isinstance(raw, dict) else raw
+    return [_deserialize_task(item) for item in items if isinstance(item, dict)]
+
+
 def build_scan_tasks(
     config: AppConfig,
     calendar: HolidayCalendar,
@@ -61,19 +103,38 @@ def build_scan_tasks(
     today: date | None = None,
     max_windows: int | None = None,
     shuffle: bool = True,
-) -> list[tuple[str, str, str, str, str, date, date]]:
-    """依各城市個人化掃描矩陣建立查詢任務清單並隨機打散，降低單一航線高頻觸發限流風險。"""
+    shard_index: int = 0,
+    shard_total: int = 1,
+) -> list[ScanTask]:
+    """依各城市個人化掃描矩陣建立查詢任務清單；支援決定性輪詢切分多片並於片內打散。"""
     ref_today = today or today_taipei()
-    tasks: list[tuple[str, str, str, str, str, date, date]] = []
+    per_dest_lists: list[list[ScanTask]] = []
     for dest_cfg in destinations:
         windows = calendar.generate_search_windows_for_destination(config, dest_cfg, today=ref_today)
         if max_windows is not None and max_windows > 0:
             windows = windows[:max_windows]
+        dest_tasks: list[ScanTask] = []
         for rp in dest_cfg.route_pairs:
             for dep, ret in windows:
-                tasks.append(
+                dest_tasks.append(
                     (rp.origin, rp.dest, dest_cfg.code, dest_cfg.name, dest_cfg.country, dep, ret)
                 )
+        if dest_tasks:
+            per_dest_lists.append(dest_tasks)
+
+    # 跨城市決定性輪詢交錯排列，確保多分片切分時每片都均攤所有城市（單片失效也不會讓單城消失）
+    tasks: list[ScanTask] = []
+    max_len = max((len(lst) for lst in per_dest_lists), default=0)
+    for i in range(max_len):
+        for lst in per_dest_lists:
+            if i < len(lst):
+                tasks.append(lst[i])
+
+    if shard_total > 1:
+        if not (0 <= shard_index < shard_total):
+            raise ValueError(f"無效的分片參數：shard_index={shard_index}, shard_total={shard_total}")
+        tasks = [t for idx, t in enumerate(tasks) if idx % shard_total == shard_index]
+
     if shuffle and len(tasks) > 1:
         random.shuffle(tasks)
     return tasks
@@ -81,7 +142,7 @@ def build_scan_tasks(
 
 @dataclass
 class FetchBatchResult:
-    """純抓取階段之結構化成果，供單機管線直接分析或跨機器分片 JSON 合併。"""
+    """純抓取階段之結構化成果，供單機管線直接分析或跨機器分片 JSON 合併與補抓。"""
 
     started_at: datetime
     finished_at: datetime
@@ -92,6 +153,8 @@ class FetchBatchResult:
     circuit_tripped: bool
     error_samples: list[str]
     offers: list[FlightOffer]
+    succeeded_tasks: list[str] = field(default_factory=list)
+    failed_tasks: list[dict[str, str]] = field(default_factory=list)
 
 
 def _serialize_offer(offer: FlightOffer) -> dict[str, Any]:
@@ -133,10 +196,10 @@ def _deserialize_offer(raw: dict[str, Any]) -> FlightOffer:
 
 
 def dump_fetch_batch(batch: FetchBatchResult, output_path: Path) -> Path:
-    """將分片抓取成果寫出為輕量 JSON（供 GitHub Actions 多 IP 平行分片上傳）。"""
+    """將分片抓取成果寫出為輕量 JSON（供 GitHub Actions 多 IP 平行分片與補抓上傳）。"""
     output_path.parent.mkdir(parents=True, exist_ok=True)
     payload = {
-        "schema_version": 1,
+        "schema_version": 2,
         "started_at": iso_taipei(batch.started_at),
         "finished_at": iso_taipei(batch.finished_at),
         "queries_planned": batch.queries_planned,
@@ -145,6 +208,8 @@ def dump_fetch_batch(batch: FetchBatchResult, output_path: Path) -> Path:
         "blocked_count": batch.blocked_count,
         "circuit_tripped": batch.circuit_tripped,
         "error_samples": list(batch.error_samples),
+        "succeeded_tasks": list(batch.succeeded_tasks),
+        "failed_tasks": list(batch.failed_tasks),
         "offers": [_serialize_offer(o) for o in batch.offers],
     }
     output_path.write_text(json.dumps(payload, ensure_ascii=False, separators=(",", ":")), encoding="utf-8")
@@ -152,7 +217,7 @@ def dump_fetch_batch(batch: FetchBatchResult, output_path: Path) -> Path:
 
 
 def load_and_merge_shards(shard_paths: list[Path]) -> FetchBatchResult:
-    """讀取並合併多個分片 JSON 成為單一完整抓取批次（自動去重並彙總健康度統計）。"""
+    """讀取並合併多個分片 JSON（含補抓輪次），以 Task-Key 歸約精準計算真實覆蓋率。"""
     valid_paths = [p for p in shard_paths if p.is_file()]
     if not valid_paths:
         now = now_taipei()
@@ -170,14 +235,17 @@ def load_and_merge_shards(shard_paths: list[Path]) -> FetchBatchResult:
 
     started_list: list[datetime] = []
     finished_list: list[datetime] = []
-    planned = 0
-    executed = 0
-    failed = 0
+    legacy_planned = 0
+    legacy_executed = 0
+    legacy_failed = 0
     blocked = 0
     circuit_tripped = False
     error_samples: list[str] = []
     merged_offers: list[FlightOffer] = []
     seen_keys: set[tuple[str, str, date, date, str, str]] = set()
+    succeeded_set: set[str] = set()
+    failed_map: dict[str, dict[str, str]] = {}
+    has_task_tracking = False
 
     for path in valid_paths:
         raw = json.loads(path.read_text(encoding="utf-8"))
@@ -185,14 +253,27 @@ def load_and_merge_shards(shard_paths: list[Path]) -> FetchBatchResult:
             started_list.append(parse_taipei_datetime(str(raw["started_at"])))
         if raw.get("finished_at"):
             finished_list.append(parse_taipei_datetime(str(raw["finished_at"])))
-        planned += int(raw.get("queries_planned", 0))
-        executed += int(raw.get("queries_executed", 0))
-        failed += int(raw.get("queries_failed", 0))
+        legacy_planned += int(raw.get("queries_planned", 0))
+        legacy_executed += int(raw.get("queries_executed", 0))
+        legacy_failed += int(raw.get("queries_failed", 0))
         blocked += int(raw.get("blocked_count", 0))
         circuit_tripped = circuit_tripped or bool(raw.get("circuit_tripped", False))
         for sample in raw.get("error_samples", []):
             if sample and len(error_samples) < 10:
                 error_samples.append(str(sample))
+
+        raw_succ = raw.get("succeeded_tasks")
+        raw_fail = raw.get("failed_tasks")
+        if isinstance(raw_succ, list) or isinstance(raw_fail, list):
+            if raw_succ or raw_fail:
+                has_task_tracking = True
+            for tk in raw_succ or []:
+                succeeded_set.add(str(tk))
+            for fitem in raw_fail or []:
+                if isinstance(fitem, dict) and "origin" in fitem and "dest" in fitem:
+                    tk = _task_key(fitem["origin"], fitem["dest"], fitem["depart_date"], fitem["return_date"])
+                    failed_map[tk] = fitem
+
         for item in raw.get("offers", []):
             offer = _deserialize_offer(item)
             dedup_key = (
@@ -207,6 +288,19 @@ def load_and_merge_shards(shard_paths: list[Path]) -> FetchBatchResult:
                 seen_keys.add(dedup_key)
                 merged_offers.append(offer)
 
+    # Task-Key 歸約：只要任一輪（首輪或補抓輪）成功，即從殘餘失敗清單中移除
+    unresolved_failed = {tk: fitem for tk, fitem in failed_map.items() if tk not in succeeded_set}
+
+    if has_task_tracking:
+        unique_total = len(succeeded_set | set(unresolved_failed.keys()))
+        planned = unique_total
+        executed = unique_total
+        failed = len(unresolved_failed)
+    else:
+        planned = legacy_planned
+        executed = legacy_executed
+        failed = legacy_failed
+
     now = now_taipei()
     return FetchBatchResult(
         started_at=min(started_list) if started_list else now,
@@ -218,48 +312,124 @@ def load_and_merge_shards(shard_paths: list[Path]) -> FetchBatchResult:
         circuit_tripped=circuit_tripped,
         error_samples=error_samples,
         offers=merged_offers,
+        succeeded_tasks=sorted(succeeded_set),
+        failed_tasks=list(unresolved_failed.values()),
     )
+
+
+def prepare_backfill_plan(
+    shard_paths: list[Path],
+    backfill_dir: Path,
+    *,
+    min_fail_ratio: float = 0.03,
+    max_tasks_per_shard: int = 95,
+    max_backfill_shards: int = 3,
+) -> dict[str, Any]:
+    """彙整第一輪分片失敗任務，決定是否啟動換新 IP 條件式補抓並切分補抓任務檔。"""
+    merged = load_and_merge_shards(shard_paths)
+    total_planned = merged.queries_planned
+    failed_tasks = list(merged.failed_tasks)
+    failed_count = len(failed_tasks)
+    fail_rate = (failed_count / total_planned) if total_planned > 0 else 0.0
+
+    backfill_dir.mkdir(parents=True, exist_ok=True)
+    should_backfill = failed_count > 0 and fail_rate > min_fail_ratio
+    matrix_indices: list[int] = []
+
+    if should_backfill:
+        random.shuffle(failed_tasks)
+        shard_count = min(
+            max_backfill_shards,
+            max(1, (failed_count + max_tasks_per_shard - 1) // max_tasks_per_shard),
+        )
+        buckets: list[list[dict[str, str]]] = [[] for _ in range(shard_count)]
+        for idx, item in enumerate(failed_tasks):
+            buckets[idx % shard_count].append(item)
+        for s_idx, bucket in enumerate(buckets):
+            if not bucket:
+                continue
+            out_file = backfill_dir / f"tasks-{s_idx}.json"
+            out_file.write_text(
+                json.dumps({"tasks": bucket}, ensure_ascii=False, separators=(",", ":")),
+                encoding="utf-8",
+            )
+            matrix_indices.append(s_idx)
+
+    plan = {
+        "should_backfill": bool(matrix_indices),
+        "total_planned": total_planned,
+        "failed_count": failed_count,
+        "fail_rate": round(fail_rate, 4),
+        "shard_count": len(matrix_indices),
+        "matrix_indices": matrix_indices,
+    }
+    (backfill_dir / "plan.json").write_text(
+        json.dumps(plan, ensure_ascii=False, indent=2),
+        encoding="utf-8",
+    )
+    return plan
 
 
 def run_fetch_only(
     config: AppConfig,
     *,
     selected_destinations: list[DestinationConfig] | None = None,
+    explicit_tasks: list[ScanTask] | None = None,
     max_windows: int | None = None,
     today: date | None = None,
     fetcher: GoogleFlightsFetcher | None = None,
     shuffle_tasks: bool = True,
+    shard_index: int = 0,
+    shard_total: int = 1,
+    retry_transient_data: bool = True,
     dump_path: Path | None = None,
 ) -> FetchBatchResult:
-    """只執行抓取階段（不寫入 SQLite、不寄信、不產報表），可選擇輸出分片 JSON。"""
+    """只執行抓取階段（不寫入 SQLite、不寄信、不產報表），支援多片輪詢、指定補抓清單與輸出分片 JSON。"""
     ref_today = today or today_taipei()
-    calendar = HolidayCalendar(
-        config.holidays,
-        years=[ref_today.year, ref_today.year + 1, ref_today.year + 2],
-    )
-    destinations = selected_destinations if selected_destinations is not None else config.destinations
-    tasks = build_scan_tasks(
-        config,
-        calendar,
-        destinations,
-        today=ref_today,
-        max_windows=max_windows,
-        shuffle=shuffle_tasks,
-    )
+    if explicit_tasks is not None:
+        tasks = list(explicit_tasks)
+        if shuffle_tasks and len(tasks) > 1:
+            random.shuffle(tasks)
+        city_cnt = len({t[2] for t in tasks})
+    else:
+        calendar = HolidayCalendar(
+            config.holidays,
+            years=[ref_today.year, ref_today.year + 1, ref_today.year + 2],
+        )
+        destinations = selected_destinations if selected_destinations is not None else config.destinations
+        tasks = build_scan_tasks(
+            config,
+            calendar,
+            destinations,
+            today=ref_today,
+            max_windows=max_windows,
+            shuffle=shuffle_tasks,
+            shard_index=shard_index,
+            shard_total=shard_total,
+        )
+        city_cnt = len(destinations)
+
     total_queries = len(tasks)
+    shard_tag = f"（分片 {shard_index + 1}/{shard_total}）" if shard_total > 1 else ""
     logger.info(
-        "開始掃描日韓機票：%d 個城市，共計 %d 次查詢（請假 ≤ %d 天，排除紅眼：%s）...",
-        len(destinations),
+        "開始掃描日韓機票%s：%d 個城市，共計 %d 次查詢（請假 ≤ %d 天，排除紅眼：%s）...",
+        shard_tag,
+        city_cnt,
         total_queries,
         config.general.max_pto_days,
         "是" if config.general.exclude_redeye else "否",
     )
 
     started_at = now_taipei()
-    shared_fetcher = fetcher or GoogleFlightsFetcher(config)
+    shared_fetcher = fetcher or GoogleFlightsFetcher(
+        config,
+        retry_transient_data=retry_transient_data,
+    )
 
     all_offers: list[FlightOffer] = []
     seen_offer_keys: set[tuple[str, str, date, date, str, str]] = set()
+    succeeded_tasks: list[str] = []
+    failed_tasks: list[dict[str, str]] = []
     done = 0
     failed = 0
     blocked = 0
@@ -268,7 +438,7 @@ def run_fetch_only(
     workers = max(1, config.scanner.concurrency)
     logger.info("啟用並行查詢數：%d", workers)
 
-    def _run_one(task: tuple[str, str, str, str, str, date, date]) -> tuple[tuple, FetchResult]:
+    def _run_one(task: ScanTask) -> tuple[ScanTask, FetchResult]:
         origin, dest, city_code, city_name, country, dep, ret = task
         res = shared_fetcher.fetch_route_result(
             origin=origin,
@@ -287,14 +457,18 @@ def run_fetch_only(
             try:
                 task, res = fut.result()
                 origin, dest, _, city_name, _, dep, ret = task
+                tkey = _task_key(origin, dest, dep, ret)
                 with lock:
                     done += 1
                     if res.status in ("blocked", "error", "circuit_open"):
                         failed += 1
+                        failed_tasks.append(_serialize_task(task))
                         if res.status in ("blocked", "circuit_open"):
                             blocked += 1
                         if res.error_message and len(error_samples) < 5:
                             error_samples.append(f"{origin}->{dest} {dep}: {res.error_message}")
+                    else:
+                        succeeded_tasks.append(tkey)
                     for o in res.offers:
                         dedup_key = (o.origin, o.dest, o.depart_date, o.return_date, o.airline_name, o.depart_time)
                         if dedup_key not in seen_offer_keys:
@@ -331,10 +505,19 @@ def run_fetch_only(
         circuit_tripped=shared_fetcher.circuit_breaker.is_open,
         error_samples=error_samples,
         offers=all_offers,
+        succeeded_tasks=succeeded_tasks,
+        failed_tasks=failed_tasks,
     )
     if dump_path is not None:
         dump_fetch_batch(batch, dump_path)
-        logger.info("已輸出分片結果至 %s（%d 筆報價，%d/%d 查詢）", dump_path, len(all_offers), done, total_queries)
+        logger.info(
+            "已輸出分片結果至 %s（%d 筆報價，成功 %d / 失敗 %d / 總計 %d）",
+            dump_path,
+            len(all_offers),
+            len(succeeded_tasks),
+            len(failed_tasks),
+            total_queries,
+        )
     return batch
 
 
@@ -438,12 +621,22 @@ def finalize_scan_pipeline(
     win_end = ref_today + timedelta(days=config.general.max_days_ahead)
     long_weekends = calendar.find_tw_long_weekends(win_start, win_end)
 
+    coverage_rate = (1.0 - failure_rate) if total_queries > 0 else 1.0
+    update_latest_report = (total_queries == 0) or (coverage_rate >= _MIN_COVERAGE_FOR_LATEST_HTML)
+    if not update_latest_report:
+        logger.warning(
+            "真實查詢覆蓋率僅 %.1f%%（低於 %.0f%% 門檻），僅保存歷史快照並保留既有 latest.html 不覆蓋線上看板。",
+            coverage_rate * 100.0,
+            _MIN_COVERAGE_FOR_LATEST_HTML * 100.0,
+        )
+
     html_path, csv_path = generate_reports(
         analysis,
         reports_dir=config.paths.reports_dir,
         long_weekends=long_weekends,
         generated_at=now_taipei(),
         config=config,
+        update_latest=update_latest_report,
     )
 
     emails_sent = 0
@@ -483,12 +676,15 @@ def finalize_scan_pipeline(
                     emails_sent = 1
                     email_mode = "已寄出今日簡短日報（暫無新神票）"
 
-            # 若失敗率偏高（部分降級），額外補寄告警通知
-            if failure_rate >= config.alerts.failure_alert_rate_threshold:
+            # 若覆蓋率低於 80% 或失敗率偏高（部分降級），額外補寄告警通知
+            if (not update_latest_report) or (failure_rate >= config.alerts.failure_alert_rate_threshold):
                 send_error_alert_email(
                     config,
-                    title=f"抓取失敗率偏高（{failure_rate * 100:.0f}%）",
-                    summary=f"共 {total_queries} 查詢中有 {failed} 次失敗（封鎖 {blocked} 次），仍取得 {len(all_offers)} 筆報價。",
+                    title=f"抓取覆蓋率偏低（覆蓋 {coverage_rate * 100:.0f}% / 失敗 {failure_rate * 100:.0f}%）",
+                    summary=(
+                        f"共 {total_queries} 查詢中有 {failed} 次失敗（封鎖 {blocked} 次），仍取得 {len(all_offers)} 筆報價。"
+                        + ("（已保護舊 latest.html 不覆蓋線上看板）" if not update_latest_report else "")
+                    ),
                     details="\n".join(error_samples),
                 )
         except Exception as exc:  # noqa: BLE001
@@ -498,7 +694,11 @@ def finalize_scan_pipeline(
 
     pruned_snaps, pruned_alerts = 0, 0
     finished_at = now_taipei()
-    run_status = "degraded" if (failure_rate >= config.alerts.failure_alert_rate_threshold or email_error) else "ok"
+    run_status = (
+        "degraded"
+        if ((not update_latest_report) or failure_rate >= config.alerts.failure_alert_rate_threshold or email_error)
+        else "ok"
+    )
     err_note = "; ".join(part for part in [email_error, "; ".join(error_samples[:2])] if part)
 
     if not dry_run:

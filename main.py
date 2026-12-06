@@ -15,7 +15,13 @@ from src.calendar_utils import HolidayCalendar
 from src.clock import today_taipei
 from src.config_loader import AppConfig, load_config
 from src.notifier import send_test_email
-from src.pipeline import run_fetch_only, run_merge_pipeline, run_scan_pipeline
+from src.pipeline import (
+    load_tasks_file,
+    prepare_backfill_plan,
+    run_fetch_only,
+    run_merge_pipeline,
+    run_scan_pipeline,
+)
 
 
 def _setup_logging(logs_dir: Path, verbose: bool = False) -> None:
@@ -107,6 +113,19 @@ def run_scan(args: argparse.Namespace) -> int:
         _print_calendar_preview(config, calendar, max_windows=args.max_windows)
         return 0
 
+    if args.prepare_backfill:
+        shard_paths = [Path(p) for p in args.prepare_backfill]
+        plan = prepare_backfill_plan(
+            shard_paths,
+            backfill_dir=Path(args.backfill_dir),
+        )
+        print(
+            f"補抓規劃完成：總任務 {plan['total_planned']} | 失敗 {plan['failed_count']} "
+            f"({plan['fail_rate'] * 100:.1f}%) | 啟動補抓={plan['should_backfill']} "
+            f"| 補抓分片數={plan['shard_count']}"
+        )
+        return 0
+
     if args.from_shards:
         shard_paths = [Path(p) for p in args.from_shards]
         summary = run_merge_pipeline(
@@ -117,8 +136,9 @@ def run_scan(args: argparse.Namespace) -> int:
             today=today,
         )
     else:
+        explicit_tasks = load_tasks_file(Path(args.tasks_file)) if args.tasks_file else None
         selected_destinations = config.destinations
-        if args.cities:
+        if explicit_tasks is None and args.cities:
             wanted = {c.upper() for c in args.cities}
             selected_destinations = [
                 d
@@ -133,15 +153,19 @@ def run_scan(args: argparse.Namespace) -> int:
             batch = run_fetch_only(
                 config,
                 selected_destinations=selected_destinations,
+                explicit_tasks=explicit_tasks,
                 max_windows=args.max_windows,
                 today=today,
+                shard_index=args.shard_index,
+                shard_total=args.shard_total,
+                retry_transient_data=not args.no_transient_retry,
                 dump_path=Path(args.dump_offers),
             )
             dur = max(0, int((batch.finished_at - batch.started_at).total_seconds()))
             print(
                 f"分片抓取完成！耗時：{dur} 秒 | 查詢：{batch.queries_executed}/{batch.queries_planned}"
-                f"（失敗 {batch.queries_failed} / 封鎖 {batch.blocked_count}）| 報價：{len(batch.offers)} 筆"
-                f" -> {args.dump_offers}"
+                f"（成功 {len(batch.succeeded_tasks)} / 失敗 {len(batch.failed_tasks)} / 封鎖 {batch.blocked_count}）"
+                f"| 報價：{len(batch.offers)} 筆 -> {args.dump_offers}"
             )
             return 0
 
@@ -231,6 +255,21 @@ def build_parser() -> argparse.ArgumentParser:
         default=None,
         help="純抓取分片模式：將抓取結果存為 JSON（不寫庫、不寄信、不產報表）",
     )
+    parser.add_argument("--shard-index", type=int, default=0, help="分片索引（0-based，搭配 --shard-total）")
+    parser.add_argument("--shard-total", type=int, default=1, help="總分片數（>1 時按任務輪詢切分）")
+    parser.add_argument("--tasks-file", type=str, default=None, help="從指定補抓任務 JSON 讀取要抓的清單")
+    parser.add_argument(
+        "--no-transient-retry",
+        action="store_true",
+        help="遇 errorHasStatus 不原地重試，直接記為失敗交給下一輪新 IP 補抓",
+    )
+    parser.add_argument(
+        "--prepare-backfill",
+        nargs="+",
+        default=None,
+        help="彙整第一輪分片 JSON，計算缺口並輸出補抓任務檔至 --backfill-dir",
+    )
+    parser.add_argument("--backfill-dir", type=str, default="backfill", help="補抓規劃輸出目錄")
     parser.add_argument(
         "--from-shards",
         nargs="+",
