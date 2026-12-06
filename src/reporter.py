@@ -20,39 +20,40 @@ from src.config_loader import AppConfig
 
 _JINJA_ENV = Environment(autoescape=select_autoescape(default=True, default_for_string=True))
 
-# 精選 Wikimedia Commons CC 授權實景攝影（Hallmark 圖庫）
+# 各國與城市官方觀光局原圖（JNTO 日本國家旅遊局 / Visit Seoul 首爾觀光財團 / Visit Busan 釜山觀光公社）
+# 皆經視覺檢視（無文字浮水印、雜誌編輯級構圖）與 GitHub Pages Referer HTTP 200 外連實測
 CITY_PHOTOS: dict[str, dict[str, str]] = {
     "大阪": {
-        "url": "https://upload.wikimedia.org/wikipedia/commons/thumb/7/71/Wooden_gate_with_open_double_door_leading_to_the_garden_of_Isshinin_Buddhist_temple_in_the_compounds_of_Chion-in_Kyoto_Japan.jpg/960px-Wooden_gate_with_open_double_door_leading_to_the_garden_of_Isshinin_Buddhist_temple_in_the_compounds_of_Chion-in_Kyoto_Japan.jpg",
-        "alt": "關西古寺木門與石庭小徑",
+        "url": "https://res-3.cloudinary.com/jnto/image/upload/w_1000,h_667,c_fill,f_auto,fl_lossy,q_auto/v1514378461/osaka/Osaka798_4",
+        "alt": "大阪道頓堀巨型章魚招牌與霓虹街景（日本國家旅遊局 JNTO）",
     },
     "東京": {
-        "url": "https://upload.wikimedia.org/wikipedia/commons/thumb/7/71/Onta_Pottery_drying_in_the_sun.jpg/960px-Onta_Pottery_drying_in_the_sun.jpg",
-        "alt": "日本陽光木架與陶藝風景",
+        "url": "https://res-2.cloudinary.com/jnto/image/upload/w_1000,h_667,c_fill,f_auto,fl_lossy,q_auto/v1513936386/tokyo/Tokyo2258_24",
+        "alt": "東京車站丸之內紅磚建築夜景與都市天際線（日本國家旅遊局 JNTO）",
     },
     "沖繩": {
-        "url": "https://upload.wikimedia.org/wikipedia/commons/thumb/0/0b/Aerial_View%2C_A_coastline_of_Hailing_Island%2C_Yangjiang_City.jpg/960px-Aerial_View%2C_A_coastline_of_Hailing_Island%2C_Yangjiang_City.jpg",
-        "alt": "碧藍島嶼海岸線俯瞰",
+        "url": "https://res-4.cloudinary.com/jnto/image/upload/w_1000,h_667,c_fill,f_auto,fl_lossy,q_auto/v1514405658/okinawa/Okinawa1969_3",
+        "alt": "沖繩翡翠藍漸層海水與潔白沙灘海灣（日本國家旅遊局 JNTO）",
     },
     "首爾": {
-        "url": "https://upload.wikimedia.org/wikipedia/commons/thumb/2/23/Gyedong-gil_street_with_climbing_plants_at_golden_hour_in_Seoul_South_Korea.jpg/1280px-Gyedong-gil_street_with_climbing_plants_at_golden_hour_in_Seoul_South_Korea.jpg",
-        "alt": "首爾金色黃昏老街與綠意小店",
+        "url": "https://english.visitseoul.net/data/MEDIA/20261126//1126224556764-619b92c157cd4eb2a83b725579fd2046.jpg",
+        "alt": "首爾德壽宮冬日雪景與傳統宮殿建築空拍（Visit Seoul 首爾觀光財團）",
     },
     "釜山": {
-        "url": "https://upload.wikimedia.org/wikipedia/commons/thumb/1/17/Newlyn_old_harbour_pier_July_2026_01.jpg/960px-Newlyn_old_harbour_pier_July_2026_01.jpg",
-        "alt": "暮光下的海港碼頭與沿岸小鎮",
+        "url": "https://www.visitbusan.net/uploadImgs/files/cntnts/20191229160529389",
+        "alt": "釜山廣安里海灘與廣安大橋金色日出剪影（Visit Busan 釜山觀光公社）",
     },
     "福岡": {
-        "url": "https://upload.wikimedia.org/wikipedia/commons/thumb/e/e2/Peterborough_%28AU%29%2C_Port_Campbell_National_Park%2C_Worm_Bay_--_2019_--_0863.jpg/960px-Peterborough_%28AU%29%2C_Port_Campbell_National_Park%2C_Worm_Bay_--_2019_--_0863.jpg",
-        "alt": "金色海岸浪花與暖色岩岸",
+        "url": "https://res-3.cloudinary.com/jnto/image/upload/w_1000,h_667,c_fill,f_auto,fl_lossy,q_auto/v1514400433/fukuoka/Fukuoka1619_8",
+        "alt": "福岡河內藤園夢幻紫色紫藤花隧道（日本國家旅遊局 JNTO）",
     },
     "札幌": {
-        "url": "https://upload.wikimedia.org/wikipedia/commons/thumb/0/05/Mountain_hut_Ciadinat_S%C3%ABlva.jpg/960px-Mountain_hut_Ciadinat_S%C3%ABlva.jpg",
-        "alt": "白雪覆蓋的山間木屋與冬日山景",
+        "url": "https://res-3.cloudinary.com/jnto/image/upload/w_1000,h_667,c_fill,f_auto,fl_lossy,q_auto/v1512444240/hokkaido/Hokkaido1363_2",
+        "alt": "札幌大通公園綠廊與市區山景空拍（日本國家旅遊局 JNTO）",
     },
 }
 
-HERO_PHOTO_URL = CITY_PHOTOS["首爾"]["url"]
+HERO_PHOTO_URL = CITY_PHOTOS["東京"]["url"]
 
 
 def _safe_json_for_script(obj: Any) -> str:
