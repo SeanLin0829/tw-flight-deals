@@ -2,21 +2,22 @@
 
 from __future__ import annotations
 
+import json
 import logging
 import random
 import threading
 from concurrent.futures import ThreadPoolExecutor, as_completed
-from dataclasses import dataclass
+from dataclasses import asdict, dataclass
 from datetime import date, datetime, timedelta
 from pathlib import Path
-from typing import Callable
+from typing import Any, Callable
 
 from src.analyzer import AnalysisResult, evaluate_offers
 from src.calendar_utils import HolidayCalendar
-from src.clock import now_taipei, today_taipei
+from src.clock import iso_taipei, now_taipei, parse_taipei_datetime, today_taipei
 from src.config_loader import AppConfig, DestinationConfig
 from src.database import FlightDatabase, NotifiedRecord
-from src.fetcher import FetchResult, FlightOffer, GoogleFlightsFetcher
+from src.fetcher import FetchResult, FlightOffer, GoogleFlightsFetcher, PriceInsights
 from src.notifier import (
     send_daily_digest_email,
     send_deal_alert_email,
@@ -78,19 +79,159 @@ def build_scan_tasks(
     return tasks
 
 
-def run_scan_pipeline(
+@dataclass
+class FetchBatchResult:
+    """純抓取階段之結構化成果，供單機管線直接分析或跨機器分片 JSON 合併。"""
+
+    started_at: datetime
+    finished_at: datetime
+    queries_planned: int
+    queries_executed: int
+    queries_failed: int
+    blocked_count: int
+    circuit_tripped: bool
+    error_samples: list[str]
+    offers: list[FlightOffer]
+
+
+def _serialize_offer(offer: FlightOffer) -> dict[str, Any]:
+    data = asdict(offer)
+    data["depart_date"] = offer.depart_date.isoformat()
+    data["return_date"] = offer.return_date.isoformat()
+    return data
+
+
+def _deserialize_offer(raw: dict[str, Any]) -> FlightOffer:
+    ins_raw = raw.get("price_insights")
+    insights = PriceInsights(**ins_raw) if isinstance(ins_raw, dict) else None
+    return FlightOffer(
+        origin=str(raw["origin"]),
+        dest=str(raw["dest"]),
+        dest_city_code=str(raw["dest_city_code"]),
+        dest_city_name=str(raw["dest_city_name"]),
+        dest_country=str(raw["dest_country"]),
+        depart_date=date.fromisoformat(str(raw["depart_date"])),
+        return_date=date.fromisoformat(str(raw["return_date"])),
+        airline_code=str(raw["airline_code"]),
+        airline_name=str(raw["airline_name"]),
+        airline_raw=str(raw["airline_raw"]),
+        carrier_type=str(raw["carrier_type"]),
+        price=int(raw["price"]),
+        currency=str(raw["currency"]),
+        depart_time=str(raw["depart_time"]),
+        arrival_time=str(raw["arrival_time"]),
+        duration_minutes=int(raw.get("duration_minutes", 0)),
+        stops=int(raw.get("stops", 0)),
+        is_best=bool(raw.get("is_best", False)),
+        booking_url=str(raw.get("booking_url", "")),
+        included_baggage_kg=int(raw.get("included_baggage_kg", 0)),
+        baggage_multiplier=(
+            float(raw["baggage_multiplier"]) if raw.get("baggage_multiplier") is not None else None
+        ),
+        price_insights=insights,
+    )
+
+
+def dump_fetch_batch(batch: FetchBatchResult, output_path: Path) -> Path:
+    """將分片抓取成果寫出為輕量 JSON（供 GitHub Actions 多 IP 平行分片上傳）。"""
+    output_path.parent.mkdir(parents=True, exist_ok=True)
+    payload = {
+        "schema_version": 1,
+        "started_at": iso_taipei(batch.started_at),
+        "finished_at": iso_taipei(batch.finished_at),
+        "queries_planned": batch.queries_planned,
+        "queries_executed": batch.queries_executed,
+        "queries_failed": batch.queries_failed,
+        "blocked_count": batch.blocked_count,
+        "circuit_tripped": batch.circuit_tripped,
+        "error_samples": list(batch.error_samples),
+        "offers": [_serialize_offer(o) for o in batch.offers],
+    }
+    output_path.write_text(json.dumps(payload, ensure_ascii=False, separators=(",", ":")), encoding="utf-8")
+    return output_path
+
+
+def load_and_merge_shards(shard_paths: list[Path]) -> FetchBatchResult:
+    """讀取並合併多個分片 JSON 成為單一完整抓取批次（自動去重並彙總健康度統計）。"""
+    valid_paths = [p for p in shard_paths if p.is_file()]
+    if not valid_paths:
+        now = now_taipei()
+        return FetchBatchResult(
+            started_at=now,
+            finished_at=now,
+            queries_planned=0,
+            queries_executed=0,
+            queries_failed=1,
+            blocked_count=0,
+            circuit_tripped=False,
+            error_samples=["找不到任何有效的分片結果 JSON 檔"],
+            offers=[],
+        )
+
+    started_list: list[datetime] = []
+    finished_list: list[datetime] = []
+    planned = 0
+    executed = 0
+    failed = 0
+    blocked = 0
+    circuit_tripped = False
+    error_samples: list[str] = []
+    merged_offers: list[FlightOffer] = []
+    seen_keys: set[tuple[str, str, date, date, str, str]] = set()
+
+    for path in valid_paths:
+        raw = json.loads(path.read_text(encoding="utf-8"))
+        if raw.get("started_at"):
+            started_list.append(parse_taipei_datetime(str(raw["started_at"])))
+        if raw.get("finished_at"):
+            finished_list.append(parse_taipei_datetime(str(raw["finished_at"])))
+        planned += int(raw.get("queries_planned", 0))
+        executed += int(raw.get("queries_executed", 0))
+        failed += int(raw.get("queries_failed", 0))
+        blocked += int(raw.get("blocked_count", 0))
+        circuit_tripped = circuit_tripped or bool(raw.get("circuit_tripped", False))
+        for sample in raw.get("error_samples", []):
+            if sample and len(error_samples) < 10:
+                error_samples.append(str(sample))
+        for item in raw.get("offers", []):
+            offer = _deserialize_offer(item)
+            dedup_key = (
+                offer.origin,
+                offer.dest,
+                offer.depart_date,
+                offer.return_date,
+                offer.airline_name,
+                offer.depart_time,
+            )
+            if dedup_key not in seen_keys:
+                seen_keys.add(dedup_key)
+                merged_offers.append(offer)
+
+    now = now_taipei()
+    return FetchBatchResult(
+        started_at=min(started_list) if started_list else now,
+        finished_at=max(finished_list) if finished_list else now,
+        queries_planned=planned,
+        queries_executed=executed,
+        queries_failed=failed,
+        blocked_count=blocked,
+        circuit_tripped=circuit_tripped,
+        error_samples=error_samples,
+        offers=merged_offers,
+    )
+
+
+def run_fetch_only(
     config: AppConfig,
     *,
     selected_destinations: list[DestinationConfig] | None = None,
     max_windows: int | None = None,
-    no_email: bool = False,
-    dry_run: bool = False,
     today: date | None = None,
     fetcher: GoogleFlightsFetcher | None = None,
-    db: FlightDatabase | None = None,
     shuffle_tasks: bool = True,
-) -> ScanRunSummary:
-    """執行完整掃描管線並回傳結構化執行摘要（可獨立進行端對端整合測試）。"""
+    dump_path: Path | None = None,
+) -> FetchBatchResult:
+    """只執行抓取階段（不寫入 SQLite、不寄信、不產報表），可選擇輸出分片 JSON。"""
     ref_today = today or today_taipei()
     calendar = HolidayCalendar(
         config.holidays,
@@ -116,7 +257,6 @@ def run_scan_pipeline(
 
     started_at = now_taipei()
     shared_fetcher = fetcher or GoogleFlightsFetcher(config)
-    database = db or FlightDatabase(config.paths.database)
 
     all_offers: list[FlightOffer] = []
     seen_offer_keys: set[tuple[str, str, date, date, str, str]] = set()
@@ -181,8 +321,50 @@ def run_scan_pipeline(
                         error_samples.append(str(exc))
                 logger.error("單筆任務執行發生未預期錯誤：%s", exc)
 
+    batch = FetchBatchResult(
+        started_at=started_at,
+        finished_at=now_taipei(),
+        queries_planned=total_queries,
+        queries_executed=done,
+        queries_failed=failed,
+        blocked_count=blocked,
+        circuit_tripped=shared_fetcher.circuit_breaker.is_open,
+        error_samples=error_samples,
+        offers=all_offers,
+    )
+    if dump_path is not None:
+        dump_fetch_batch(batch, dump_path)
+        logger.info("已輸出分片結果至 %s（%d 筆報價，%d/%d 查詢）", dump_path, len(all_offers), done, total_queries)
+    return batch
+
+
+def finalize_scan_pipeline(
+    config: AppConfig,
+    batch: FetchBatchResult,
+    *,
+    no_email: bool = False,
+    dry_run: bool = False,
+    today: date | None = None,
+    db: FlightDatabase | None = None,
+) -> ScanRunSummary:
+    """接續抓取批次，執行健康度守衛、統一評級、寫入 SQLite、產報表與寄信。"""
+    ref_today = today or today_taipei()
+    calendar = HolidayCalendar(
+        config.holidays,
+        years=[ref_today.year, ref_today.year + 1, ref_today.year + 2],
+    )
+    database = db or FlightDatabase(config.paths.database)
+
+    started_at = batch.started_at
+    total_queries = batch.queries_planned
+    done = batch.queries_executed
+    failed = batch.queries_failed
+    blocked = batch.blocked_count
+    circuit_tripped = batch.circuit_tripped
+    error_samples = batch.error_samples
+    all_offers = batch.offers
+
     failure_rate = (failed / total_queries) if total_queries > 0 else 0.0
-    circuit_tripped = shared_fetcher.circuit_breaker.is_open
     if all_offers:
         insights_hits = sum(1 for o in all_offers if o.price_insights is not None)
         logger.info(
@@ -193,7 +375,7 @@ def run_scan_pipeline(
         )
 
     # 健康度守衛：全部抓取失敗或完全無報價且有錯誤時，保護舊 latest.html 不被覆蓋並發系統告警
-    if total_queries > 0 and len(all_offers) == 0 and (failed > 0 or circuit_tripped):
+    if (total_queries > 0 or failed > 0) and len(all_offers) == 0 and (failed > 0 or circuit_tripped):
         finished_at = now_taipei()
         err_summary = (
             f"本次 {total_queries} 次查詢全無有效報價（失敗 {failed} 次、封鎖 {blocked} 次、"
@@ -355,4 +537,57 @@ def run_scan_pipeline(
         error_summary=err_note,
         pruned_snapshots=pruned_snaps,
         pruned_alerts=pruned_alerts,
+    )
+
+
+def run_scan_pipeline(
+    config: AppConfig,
+    *,
+    selected_destinations: list[DestinationConfig] | None = None,
+    max_windows: int | None = None,
+    no_email: bool = False,
+    dry_run: bool = False,
+    today: date | None = None,
+    fetcher: GoogleFlightsFetcher | None = None,
+    db: FlightDatabase | None = None,
+    shuffle_tasks: bool = True,
+) -> ScanRunSummary:
+    """執行完整掃描管線並回傳結構化執行摘要（可獨立進行端對端整合測試）。"""
+    batch = run_fetch_only(
+        config,
+        selected_destinations=selected_destinations,
+        max_windows=max_windows,
+        today=today,
+        fetcher=fetcher,
+        shuffle_tasks=shuffle_tasks,
+    )
+    return finalize_scan_pipeline(
+        config,
+        batch,
+        no_email=no_email,
+        dry_run=dry_run,
+        today=today,
+        db=db,
+    )
+
+
+def run_merge_pipeline(
+    config: AppConfig,
+    shard_paths: list[Path],
+    *,
+    no_email: bool = False,
+    dry_run: bool = False,
+    today: date | None = None,
+    db: FlightDatabase | None = None,
+) -> ScanRunSummary:
+    """合併多個平行分片 JSON 檔，統一執行評級、寫入 SQLite、產報表與寄信。"""
+    logger.info("合併 %d 個平行分片結果：%s", len(shard_paths), ", ".join(str(p) for p in shard_paths))
+    batch = load_and_merge_shards(shard_paths)
+    return finalize_scan_pipeline(
+        config,
+        batch,
+        no_email=no_email,
+        dry_run=dry_run,
+        today=today,
+        db=db,
     )

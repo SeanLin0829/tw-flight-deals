@@ -1005,3 +1005,150 @@ def test_price_insights_scope_guard_fsc_breakthrough_and_high_warning(
     assert "傳航打穿 Google 典型低價" in report_text
     assert "近 62 天高檔" in report_text
 
+
+# ---------------------------------------------------------------------------
+# 10. 連續 errorHasStatus 靜默軟限流冷卻降速、保護熔斷與雙分片合併管線
+# ---------------------------------------------------------------------------
+def test_consecutive_error_has_status_triggers_cooldown_slowdown_and_breaker(sample_config: AppConfig) -> None:
+    err_html = '<html><script class="ds:1">AF_initDataCallback({key:"ds:1", data:errorHasStatus: true});</script></html>'
+    limiter = GlobalRateLimiter(0.5, 1.0, sleep_fn=lambda _: None)
+    cb = CircuitBreaker(
+        cooldown_after_blocks=5,
+        trip_threshold=20,
+        soft_cooldown_after=3,
+        soft_trip_threshold=5,
+        sleep_fn=lambda _: None,
+        on_cooldown=lambda: limiter.slow_down(0.5),
+    )
+    fetcher = GoogleFlightsFetcher(
+        sample_config,
+        sleep_fn=lambda _: None,
+        rate_limiter=limiter,
+        circuit_breaker=cb,
+        fetch_html_fn=lambda _q: err_html,
+    )
+
+    reset_calls = {"n": 0}
+    orig_reset = fetcher._reset_thread_client
+
+    def tracked_reset() -> None:
+        reset_calls["n"] += 1
+        orig_reset()
+
+    fetcher._reset_thread_client = tracked_reset  # type: ignore[method-assign]
+
+    # 第 1~2 筆：偶發 errorHasStatus，只清 Cookie 不觸發降速
+    for day in (10, 11):
+        res = fetcher.fetch_route_result(
+            origin="TPE", dest="NRT", dest_city_code="TYO", dest_city_name="東京", dest_country="JP",
+            depart_date=date(2027, 1, day), return_date=date(2027, 1, day + 4),
+        )
+        assert res.status == "error"
+    assert limiter._min_interval == 0.5
+    assert reset_calls["n"] >= 4  # 每次失敗重試都清 Cookie
+
+    # 第 3 筆（達 soft_cooldown_after=3）：觸發冷卻與自適應降速，但尚未熔斷
+    res3 = fetcher.fetch_route_result(
+        origin="TPE", dest="NRT", dest_city_code="TYO", dest_city_name="東京", dest_country="JP",
+        depart_date=date(2027, 1, 12), return_date=date(2027, 1, 16),
+    )
+    assert res3.status == "error"
+    assert limiter._min_interval >= 1.0
+    assert cb.is_open is False
+
+    # 第 4~5 筆（達 soft_trip_threshold=5）：觸發保護性熔斷，不再空打剩餘查詢
+    fetcher.fetch_route_result(
+        origin="TPE", dest="NRT", dest_city_code="TYO", dest_city_name="東京", dest_country="JP",
+        depart_date=date(2027, 1, 13), return_date=date(2027, 1, 17),
+    )
+    res5 = fetcher.fetch_route_result(
+        origin="TPE", dest="NRT", dest_city_code="TYO", dest_city_name="東京", dest_country="JP",
+        depart_date=date(2027, 1, 14), return_date=date(2027, 1, 18),
+    )
+    assert cb.is_open is True
+    assert res5.status == "circuit_open"
+
+
+def test_shard_dump_and_merge_pipeline_preserves_insights_and_stats(
+    sample_config: AppConfig,
+    tmp_db: FlightDatabase,
+    tmp_path: Path,
+) -> None:
+    from dataclasses import replace as dc_replace
+    from src.fetcher import PriceInsights
+    from src.pipeline import FetchBatchResult, dump_fetch_batch, run_merge_pipeline
+
+    t0 = datetime(2026, 12, 6, 7, 10, 0, tzinfo=TAIPEI_TZ)
+    t1 = datetime(2026, 12, 6, 7, 16, 0, tzinfo=TAIPEI_TZ)
+
+    ins = PriceInsights(
+        price_level=1,
+        current_low=5514,
+        typical_price=7152,
+        range_low=5600,
+        range_high=11000,
+        hist_62d_min=5514,
+        hist_62d_median=5728,
+        hist_62d_max=6899,
+        hist_62d_points=62,
+    )
+    offer_tyo = make_offer(airline_name="長榮航空", airline_code="BR", carrier_type="fsc", price=10200, depart_time="08:50")
+    offer_oka = dc_replace(
+        make_offer(
+            dest="OKA", dest_city_code="OKA", dest_city_name="沖繩",
+            airline_name="樂桃航空", airline_code="MM", carrier_type="lcc", price=5514, depart_time="09:00",
+        ),
+        price_insights=ins,
+    )
+
+    shard_a = tmp_path / "shard-a.json"
+    shard_b = tmp_path / "shard-b.json"
+    dump_fetch_batch(
+        FetchBatchResult(
+            started_at=t0,
+            finished_at=t1,
+            queries_planned=10,
+            queries_executed=10,
+            queries_failed=1,
+            blocked_count=0,
+            circuit_tripped=False,
+            error_samples=["TPE->NRT: timeout"],
+            offers=[offer_tyo],
+        ),
+        shard_a,
+    )
+    dump_fetch_batch(
+        FetchBatchResult(
+            started_at=t0 + timedelta(seconds=5),
+            finished_at=t1 + timedelta(seconds=20),
+            queries_planned=12,
+            queries_executed=12,
+            queries_failed=0,
+            blocked_count=0,
+            circuit_tripped=False,
+            error_samples=[],
+            offers=[offer_oka, offer_tyo],  # 刻意含重複筆，驗證合併去重
+        ),
+        shard_b,
+    )
+
+    summary = run_merge_pipeline(
+        sample_config,
+        shard_paths=[shard_a, shard_b],
+        no_email=True,
+        dry_run=False,
+        today=date(2026, 12, 6),
+        db=tmp_db,
+    )
+    assert summary.exit_code == 0
+    assert summary.status == "ok"
+    assert summary.queries_planned == 22
+    assert summary.queries_executed == 22
+    assert summary.queries_failed == 1
+    assert summary.analysis is not None
+    assert len(summary.analysis.evaluated_offers) == 2
+    oka_ev = next(e for e in summary.analysis.evaluated_offers if e.offer.dest == "OKA")
+    assert oka_ev.google_hist_62d_min == 5514
+    assert "Google 偏低" in oka_ev.google_insight_note
+    assert summary.html_path is not None and summary.html_path.exists()
+

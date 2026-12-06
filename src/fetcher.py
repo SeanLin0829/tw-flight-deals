@@ -204,6 +204,8 @@ class CircuitBreaker:
         *,
         cooldown_after_blocks: int = 5,
         trip_threshold: int = 20,
+        soft_cooldown_after: int = 5,
+        soft_trip_threshold: int = 25,
         cooldown_min_seconds: float = 20.0,
         cooldown_max_seconds: float = 35.0,
         sleep_fn: Callable[[float], None] = time.sleep,
@@ -211,6 +213,8 @@ class CircuitBreaker:
     ) -> None:
         self._cooldown_after = max(1, cooldown_after_blocks)
         self._trip_threshold = max(self._cooldown_after + 1, trip_threshold)
+        self._soft_cooldown_after = max(2, soft_cooldown_after)
+        self._soft_trip_threshold = max(self._soft_cooldown_after + 1, soft_trip_threshold)
         self._cooldown_min = cooldown_min_seconds
         self._cooldown_max = cooldown_max_seconds
         self._sleep = sleep_fn
@@ -218,6 +222,8 @@ class CircuitBreaker:
         self._lock = threading.Lock()
         self._consecutive_blocks = 0
         self._total_blocks = 0
+        self._consecutive_soft_errors = 0
+        self._total_soft_errors = 0
         self._tripped = False
 
     @property
@@ -230,9 +236,48 @@ class CircuitBreaker:
         with self._lock:
             return self._total_blocks
 
+    @property
+    def total_soft_errors(self) -> int:
+        with self._lock:
+            return self._total_soft_errors
+
     def record_success(self) -> None:
         with self._lock:
             self._consecutive_blocks = 0
+            self._consecutive_soft_errors = 0
+
+    def record_soft_throttle(self) -> str:
+        """記錄一次 Google 後端 errorHasStatus（靜默軟限流）。
+
+        - 偶發 1~(soft_cooldown_after-1) 次：回傳 'ok'，不降速、不計封鎖。
+        - 連續達 soft_cooldown_after 倍數：觸發全域冷卻休息與降速，回傳 'cooldown'。
+        - 連續達 soft_trip_threshold：認定該 IP 已被軟限流打死，開啟熔斷並回傳 'tripped'。
+        """
+        pause_sec = 0.0
+        with self._lock:
+            self._consecutive_soft_errors += 1
+            self._total_soft_errors += 1
+            if self._consecutive_soft_errors >= self._soft_trip_threshold:
+                if not self._tripped:
+                    logger.error(
+                        "連續 %d 筆查詢回傳 errorHasStatus（Google 靜默軟限流），觸發保護性熔斷中止剩餘查詢！",
+                        self._consecutive_soft_errors,
+                    )
+                self._tripped = True
+                return "tripped"
+            if self._consecutive_soft_errors % self._soft_cooldown_after == 0:
+                pause_sec = random.uniform(self._cooldown_min, self._cooldown_max)
+                logger.warning(
+                    "連續 %d 筆查詢回傳 errorHasStatus（疑似靜默軟限流），自動全域冷卻 %.1f 秒並自適應降速...",
+                    self._consecutive_soft_errors,
+                    pause_sec,
+                )
+        if pause_sec > 0:
+            if self._on_cooldown is not None:
+                self._on_cooldown()
+            self._sleep(pause_sec)
+            return "cooldown"
+        return "ok"
 
     def record_block(self) -> bool:
         """記錄一次封鎖/限流查詢；觸發冷卻會全域暫停並通知降速，達上限才熔斷並回傳 True。"""
@@ -708,6 +753,7 @@ class GoogleFlightsFetcher:
 
         last_err: Exception | None = None
         last_blocked = False
+        last_transient_data = False
         max_attempts = self.config.scanner.max_retries + 1
 
         for attempt in range(max_attempts):
@@ -737,9 +783,12 @@ class GoogleFlightsFetcher:
                 self._circuit_breaker.record_success()
                 return FetchResult(offers=offers, status="ok" if offers else "empty")
             except TransientDataError as exc:
-                # Google 後端偶發 errorHasStatus：非封鎖，最多輕量重試 1 次，不觸發熔斷與全域降速
+                # Google 後端 errorHasStatus：立刻清除可能遭標記的 Cookie，偶發最多輕量重試 1 次；
+                # 連續多次發生則由熔斷器判定為靜默軟限流並觸發冷卻降速
                 last_err = exc
                 last_blocked = False
+                last_transient_data = True
+                self._reset_thread_client()
                 logger.warning(
                     "Google 後端暫無資料 (%s->%s %s~%s) 第 %d 次：%s",
                     origin,
@@ -756,6 +805,7 @@ class GoogleFlightsFetcher:
             except (RateLimitError, BlockedPageError) as exc:
                 last_err = exc
                 last_blocked = True
+                last_transient_data = False
                 # 軟封鎖／/sgsync／空腳本頁立刻重置該執行緒的 HTTP Client，根除 session 污染
                 self._reset_thread_client()
                 logger.warning(
@@ -771,6 +821,7 @@ class GoogleFlightsFetcher:
             except Exception as exc:  # noqa: BLE001
                 last_err = exc
                 last_blocked = False
+                last_transient_data = False
                 logger.warning(
                     "查詢失敗 (%s->%s %s~%s) 第 %d/%d 次：%s",
                     origin,
@@ -790,6 +841,12 @@ class GoogleFlightsFetcher:
         # 僅在整筆查詢重試皆失敗後才向熔斷器計數 1 次（避免單筆查詢重試 3 次就放大成 3 次封鎖）
         if last_blocked and self._circuit_breaker.record_block():
             return FetchResult(offers=[], status="circuit_open", error_message=str(last_err or ""))
+        if last_transient_data:
+            soft_action = self._circuit_breaker.record_soft_throttle()
+            if soft_action == "tripped":
+                return FetchResult(offers=[], status="circuit_open", error_message=str(last_err or ""))
+            if soft_action == "cooldown":
+                self._reset_thread_client()
 
         logger.error(
             "放棄查詢 (%s->%s %s~%s)，最後錯誤：%s",

@@ -15,7 +15,7 @@ from src.calendar_utils import HolidayCalendar
 from src.clock import today_taipei
 from src.config_loader import AppConfig, load_config
 from src.notifier import send_test_email
-from src.pipeline import run_scan_pipeline
+from src.pipeline import run_fetch_only, run_merge_pipeline, run_scan_pipeline
 
 
 def _setup_logging(logs_dir: Path, verbose: bool = False) -> None:
@@ -50,7 +50,7 @@ def _print_calendar_preview(config: AppConfig, calendar: HolidayCalendar, max_wi
     long_weekends = calendar.find_tw_long_weekends(win_start, win_end)
 
     print(
-        f"\n=== 未來三個月掃描區間：{win_start} ～ {win_end} "
+        f"\n=== 未來 {config.general.max_days_ahead} 天掃描區間：{win_start} ～ {win_end} "
         f"（請假 ≤ {config.general.max_pto_days} 天｜排除紅眼：{'是' if config.general.exclude_redeye else '否'}）==="
     )
     print(f"\n偵測到的台灣國定連假（共 {len(long_weekends)} 個）：")
@@ -107,26 +107,52 @@ def run_scan(args: argparse.Namespace) -> int:
         _print_calendar_preview(config, calendar, max_windows=args.max_windows)
         return 0
 
-    selected_destinations = config.destinations
-    if args.cities:
-        wanted = {c.upper() for c in args.cities}
-        selected_destinations = [
-            d
-            for d in config.destinations
-            if d.code.upper() in wanted or any(a.upper() in wanted for a in d.airports)
-        ]
-        if not selected_destinations:
-            logger.error("找不到指定的城市代碼：%s", ", ".join(args.cities))
-            return 1
+    if args.from_shards:
+        shard_paths = [Path(p) for p in args.from_shards]
+        summary = run_merge_pipeline(
+            config,
+            shard_paths=shard_paths,
+            no_email=args.no_email,
+            dry_run=args.dry_run,
+            today=today,
+        )
+    else:
+        selected_destinations = config.destinations
+        if args.cities:
+            wanted = {c.upper() for c in args.cities}
+            selected_destinations = [
+                d
+                for d in config.destinations
+                if d.code.upper() in wanted or any(a.upper() in wanted for a in d.airports)
+            ]
+            if not selected_destinations:
+                logger.error("找不到指定的城市代碼：%s", ", ".join(args.cities))
+                return 1
 
-    summary = run_scan_pipeline(
-        config,
-        selected_destinations=selected_destinations,
-        max_windows=args.max_windows,
-        no_email=args.no_email,
-        dry_run=args.dry_run,
-        today=today,
-    )
+        if args.dump_offers:
+            batch = run_fetch_only(
+                config,
+                selected_destinations=selected_destinations,
+                max_windows=args.max_windows,
+                today=today,
+                dump_path=Path(args.dump_offers),
+            )
+            dur = max(0, int((batch.finished_at - batch.started_at).total_seconds()))
+            print(
+                f"分片抓取完成！耗時：{dur} 秒 | 查詢：{batch.queries_executed}/{batch.queries_planned}"
+                f"（失敗 {batch.queries_failed} / 封鎖 {batch.blocked_count}）| 報價：{len(batch.offers)} 筆"
+                f" -> {args.dump_offers}"
+            )
+            return 0
+
+        summary = run_scan_pipeline(
+            config,
+            selected_destinations=selected_destinations,
+            max_windows=args.max_windows,
+            no_email=args.no_email,
+            dry_run=args.dry_run,
+            today=today,
+        )
 
     # 終端機重點摘要
     print("\n" + "=" * 68)
@@ -199,6 +225,18 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--max-windows", type=int, default=None, help="限制每城市最多查詢幾組日期（測試用）")
     parser.add_argument("--no-email", action="store_true", help="只產出報表，不寄送 Email 通知")
     parser.add_argument("--dry-run", action="store_true", help="測試模式：不寫入資料庫也不寄信")
+    parser.add_argument(
+        "--dump-offers",
+        type=str,
+        default=None,
+        help="純抓取分片模式：將抓取結果存為 JSON（不寫庫、不寄信、不產報表）",
+    )
+    parser.add_argument(
+        "--from-shards",
+        nargs="+",
+        default=None,
+        help="合併模式：讀取多個分片 JSON 檔，統一評級、寫入 SQLite、產報表與寄信",
+    )
     parser.add_argument("--open-report", action="store_true", help="掃描結束後自動用瀏覽器開啟 HTML 報表")
     parser.add_argument("--show-calendar", action="store_true", help="僅預覽未來三個月偵測到的台灣連假與分城查詢日期清單")
     parser.add_argument("--test-email", action="store_true", help="寄送測試信以驗證 Gmail SMTP 設定")
