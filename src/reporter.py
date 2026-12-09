@@ -21,36 +21,35 @@ from src.config_loader import AppConfig
 
 _JINJA_ENV = Environment(autoescape=select_autoescape(default=True, default_for_string=True))
 
-# 各國與城市官方觀光局原圖（JNTO 日本國家旅遊局 / Visit Seoul 首爾觀光財團 / Visit Busan 釜山觀光公社）
-# 皆經視覺檢視（無文字浮水印、雜誌編輯級構圖）與 GitHub Pages Referer HTTP 200 外連實測
+# 各城市代表風景照片（皆經外連 HTTP 200 實測；頁面搭配 no-referrer 避免第三方圖床防盜連）
 CITY_PHOTOS: dict[str, dict[str, str]] = {
     "大阪": {
         "url": "https://res-3.cloudinary.com/jnto/image/upload/w_1000,h_667,c_fill,f_auto,fl_lossy,q_auto/v1514378461/osaka/Osaka798_4",
         "alt": "大阪道頓堀巨型章魚招牌與霓虹街景（日本國家旅遊局 JNTO）",
     },
     "東京": {
-        "url": "https://res-2.cloudinary.com/jnto/image/upload/w_1000,h_667,c_fill,f_auto,fl_lossy,q_auto/v1513936386/tokyo/Tokyo2258_24",
-        "alt": "東京車站丸之內紅磚建築夜景與都市天際線（日本國家旅遊局 JNTO）",
+        "url": "https://static.gltjp.com/glt/data/directory/11000/10541/20191110_172604_b50abb1c_w1920.webp",
+        "alt": "東京城市代表風景",
     },
     "沖繩": {
-        "url": "https://res-4.cloudinary.com/jnto/image/upload/w_1000,h_667,c_fill,f_auto,fl_lossy,q_auto/v1514405658/okinawa/Okinawa1969_3",
-        "alt": "沖繩翡翠藍漸層海水與潔白沙灘海灣（日本國家旅遊局 JNTO）",
+        "url": "https://images.vocus.cc/b3e7cb7f-58a7-45bf-8154-44e29e40a886.jpg",
+        "alt": "沖繩海島代表風景",
     },
     "首爾": {
-        "url": "https://english.visitseoul.net/data/MEDIA/20261126//1126224556764-619b92c157cd4eb2a83b725579fd2046.jpg",
-        "alt": "首爾德壽宮冬日雪景與傳統宮殿建築空拍（Visit Seoul 首爾觀光財團）",
+        "url": "https://cdn.sanity.io/images/nxpteyfv/goguides/2714b8e8870c3311292792721f35d0c2cbaf487d-1600x1066.jpg?fp-x=0.5&fp-y=0.5&w=1600&q=75&fit=max&auto=format",
+        "alt": "首爾城市代表風景",
     },
     "釜山": {
         "url": "https://www.visitbusan.net/uploadImgs/files/cntnts/20191229160529389",
         "alt": "釜山廣安里海灘與廣安大橋金色日出剪影（Visit Busan 釜山觀光公社）",
     },
     "福岡": {
-        "url": "https://res-3.cloudinary.com/jnto/image/upload/w_1000,h_667,c_fill,f_auto,fl_lossy,q_auto/v1514400433/fukuoka/Fukuoka1619_8",
-        "alt": "福岡河內藤園夢幻紫色紫藤花隧道（日本國家旅遊局 JNTO）",
+        "url": "https://xingyetsai.com/wp-content/uploads/2025/04/DSC00958.jpg",
+        "alt": "福岡城市代表風景",
     },
     "札幌": {
-        "url": "https://res-3.cloudinary.com/jnto/image/upload/w_1000,h_667,c_fill,f_auto,fl_lossy,q_auto/v1512444240/hokkaido/Hokkaido1363_2",
-        "alt": "札幌大通公園綠廊與市區山景空拍（日本國家旅遊局 JNTO）",
+        "url": "https://res.klook.com/images/fl_lossy.progressive,q_65/c_fill,w_1295,h_862/w_80,x_15,y_15,g_south_west,l_Klook_water_br_trans_yhcmh3/activities/kj1w14d57nvzxnmssbdb/%E5%8C%97%E6%B5%B7%E9%81%93%E6%B4%9E%E7%88%BA%E6%B9%96%E5%92%8C%E7%99%BB%E5%88%A5%E7%A7%81%E4%BA%BA%E4%B8%80%E6%97%A5%E9%81%8A.jpg",
+        "alt": "札幌北海道代表風景",
     },
 }
 
@@ -149,6 +148,7 @@ _HTML_TEMPLATE = _JINJA_ENV.from_string(
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <meta name="referrer" content="no-referrer" />
   <meta name="description" content="台北松山與桃園直飛日韓未來三個月特價機票看板，自動整合含行李實付價、連假請假天數與傳航倒贏廉航偵測。" />
   <title>台北飛日韓特價機票</title>
   <link rel="preconnect" href="https://fonts.googleapis.com" />
@@ -234,7 +234,7 @@ body {
 :focus-visible { outline: 2px solid var(--color-focus); outline-offset: 2px; }
 a { color: inherit; text-underline-offset: 0.18em; }
 button, input, select { font: inherit; color: inherit; }
-button, a, select, summary { cursor: pointer; }
+button, a, select, summary { cursor: pointer; -webkit-tap-highlight-color: transparent; }
 h1, h2, h3 {
   margin: 0;
   font-family: var(--font-display);
@@ -555,8 +555,7 @@ svg { display: block; }
   display: flex;
   flex-direction: column;
   justify-content: flex-end;
-  transform-style: preserve-3d;
-  transition: border-color 220ms ease, box-shadow 260ms ease, opacity 240ms ease;
+  transition: border-color 220ms ease, box-shadow 260ms ease;
 }
 .dc-card img {
   position: absolute;
@@ -564,11 +563,21 @@ svg { display: block; }
   width: 100%;
   height: 100%;
   object-fit: cover;
-  filter: brightness(0.62) saturate(0.95);
-  transition: filter var(--dur-short) ease;
-  will-change: transform;
+  filter: brightness(0.66) saturate(0.96);
+  pointer-events: none;
+}
+.dc-card::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  z-index: 1;
+  background: oklch(12% 0.016 268 / 0.36);
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 220ms ease;
 }
 .dc-glare {
+  display: none;
   position: absolute;
   top: 0;
   left: 0;
@@ -583,27 +592,33 @@ svg { display: block; }
   background: radial-gradient(circle, oklch(98% 0.03 75 / 0.24) 0%, transparent 68%);
   will-change: transform, opacity;
 }
-.dc-card:hover {
-  border-color: var(--color-ink-2);
-  box-shadow: 0 20px 34px -18px oklch(4% 0.02 268 / 0.85);
+@media (hover: hover) and (pointer: fine) {
+  .dc-card img {
+    transition: filter var(--dur-short) ease;
+    will-change: transform;
+  }
+  .dc-glare { display: block; }
+  .dc-card:hover {
+    border-color: var(--color-ink-2);
+    box-shadow: 0 20px 34px -18px oklch(4% 0.02 268 / 0.85);
+  }
+  .dc-card:hover img { filter: brightness(0.78) saturate(1.04); }
+  .city-strip.has-selection .dc-card:not([aria-pressed="true"]):hover::before {
+    opacity: 0.08;
+  }
 }
-.dc-card:hover img { filter: brightness(0.78) saturate(1.04); }
-.dc-card:active { transform: translateY(1px); }
 .dc-card[aria-pressed="true"] {
-  border: 2px solid var(--color-accent-2);
-  box-shadow: 0 18px 34px -16px oklch(83% 0.10 62 / 0.36), 0 0 0 1px oklch(83% 0.10 62 / 0.22);
+  border-color: var(--color-accent-2);
+  box-shadow: inset 0 0 0 1px var(--color-accent-2), 0 16px 32px -16px oklch(83% 0.10 62 / 0.36);
 }
-.dc-card[aria-pressed="true"] img { filter: brightness(0.80) saturate(1.06); }
-.city-strip.has-selection .dc-card:not([aria-pressed="true"]) {
-  opacity: 0.72;
-}
-.city-strip.has-selection .dc-card:not([aria-pressed="true"]):hover {
-  opacity: 0.96;
+.city-strip.has-selection .dc-card:not([aria-pressed="true"])::before {
+  opacity: 1;
 }
 .dc-card::after {
   content: "";
   position: absolute;
   inset: 0;
+  pointer-events: none;
   background: linear-gradient(180deg, transparent 32%, var(--card-scrim-end) 100%);
 }
 .dc-content { position: relative; z-index: var(--z-content); }
@@ -633,6 +648,7 @@ svg { display: block; }
   border-radius: var(--radius-card);
   padding: var(--space-lg);
   box-shadow: 0 28px 60px -32px oklch(5% 0.02 268 / 0.72);
+  scroll-margin-top: 12px;
 }
 .well-controls {
   display: flex;
@@ -1086,7 +1102,7 @@ details.threshold-drawer .table-scroll { overflow-x: auto; }
   </section>
 
   <main class="wrap well-band">
-    <section class="bone-well" aria-label="航班探索清單">
+    <section class="bone-well" id="flight-explorer" aria-label="航班探索清單">
       <div class="well-controls">
         <div class="chip-group" role="group" aria-label="核心篩選">
           <button id="chip-deals" class="w-chip" type="button" aria-pressed="true">特價精選</button>
@@ -1487,7 +1503,10 @@ details.threshold-drawer .table-scroll { overflow-x: auto; }
         if (!hasGsap()) return;
         const gsap = window.gsap;
         const hasST = typeof window.ScrollTrigger !== "undefined";
-        if (hasST) gsap.registerPlugin(window.ScrollTrigger);
+        if (hasST) {
+          gsap.registerPlugin(window.ScrollTrigger);
+          window.ScrollTrigger.config({ ignoreMobileResize: true });
+        }
         gsap.defaults({ ease: "power3.out" });
 
         mm = gsap.matchMedia();
@@ -1743,6 +1762,7 @@ details.threshold-drawer .table-scroll { overflow-x: auto; }
         const photoUrl = safeUrl(CITY_PHOTOS[city].url);
         if (photoUrl === "#") return;
         const img = new Image();
+        img.referrerPolicy = "no-referrer";
         img.onload = () => {
           if (currentHeroCity !== city) return;
           alt.style.backgroundImage = `url("${photoUrl.replace(/"/g, '\\"')}")`;
@@ -1761,7 +1781,7 @@ details.threshold-drawer .table-scroll { overflow-x: auto; }
       }
 
       function bindCityCards() {
-        if (!hasGsap()) return;
+        if (!finePointer || !hasGsap()) return;
         const gsap = window.gsap;
         document.querySelectorAll("#city-strip .dc-card").forEach((card) => {
           if (card.dataset.motionBound) return;
@@ -1802,7 +1822,7 @@ details.threshold-drawer .table-scroll { overflow-x: auto; }
           });
 
           card.addEventListener("pointerleave", () => {
-            if (!hasGsap()) return;
+            if (!finePointer || !hasGsap()) return;
             gsap.to(card, {
               y: 0,
               rotationX: 0,
@@ -1818,13 +1838,64 @@ details.threshold-drawer .table-scroll { overflow-x: auto; }
         });
       }
 
+      function settleCityCards() {
+        if (!hasGsap()) return;
+        const gsap = window.gsap;
+        gsap.killTweensOf("#city-strip .dc-card");
+        gsap.set("#city-strip .dc-card", { clearProps: "transform,opacity,visibility" });
+      }
+
       function pulseCityCard(card) {
-        if (!enabled || !hasGsap() || !card) return;
+        if (!finePointer || !enabled || !hasGsap() || !card) return;
         window.gsap.fromTo(
           card,
           { scale: 0.96 },
           { scale: 1, duration: 0.34, ease: "back.out(2.0)", clearProps: "scale", overwrite: "auto" }
         );
+      }
+
+      let scrollTween = null;
+
+      function cancelAutoScroll() {
+        if (scrollTween) {
+          scrollTween.kill();
+          scrollTween = null;
+        }
+      }
+
+      function scrollToWellOnMobile() {
+        if (!window.matchMedia("(max-width: 52rem)").matches) return;
+        const well = document.getElementById("flight-explorer");
+        if (!well) return;
+        cancelAutoScroll();
+        clearTimeout(refreshTimer);
+        if (hasGsap()) {
+          window.gsap.killTweensOf(well);
+          window.gsap.set(well, { clearProps: "transform,opacity,visibility" });
+        }
+        requestAnimationFrame(() => {
+          const targetY = Math.max(0, window.scrollY + well.getBoundingClientRect().top - 12);
+          if (!enabled || !hasGsap()) {
+            window.scrollTo(0, targetY);
+            return;
+          }
+          const proxy = { y: window.scrollY };
+          const stopOnInput = () => cancelAutoScroll();
+          window.addEventListener("touchstart", stopOnInput, { once: true, passive: true });
+          window.addEventListener("wheel", stopOnInput, { once: true, passive: true });
+          scrollTween = window.gsap.to(proxy, {
+            y: targetY,
+            duration: 0.56,
+            ease: "power3.out",
+            onUpdate: () => window.scrollTo(0, proxy.y),
+            onComplete: () => {
+              window.removeEventListener("touchstart", stopOnInput);
+              window.removeEventListener("wheel", stopOnInput);
+              scrollTween = null;
+              scheduleRefresh();
+            }
+          });
+        });
       }
 
       function toggleDrawer(el, open, onOpened) {
@@ -2024,7 +2095,9 @@ details.threshold-drawer .table-scroll { overflow-x: auto; }
         animateHeroUpdate,
         setHeroCity,
         bindCityCards,
+        settleCityCards,
         pulseCityCard,
+        scrollToWellOnMobile,
         toggleDrawer,
         animateTableRows,
         popStar,
@@ -2137,6 +2210,7 @@ details.threshold-drawer .table-scroll { overflow-x: auto; }
     }
 
     function syncCitySelectionUi(clickedCard) {
+      Motion.settleCityCards();
       const strip = document.getElementById("city-strip");
       strip.classList.toggle("has-selection", Boolean(state.city));
       strip.querySelectorAll(".dc-card").forEach((b) => {
@@ -2193,7 +2267,7 @@ details.threshold-drawer .table-scroll { overflow-x: auto; }
         const ph = CITY_PHOTOS[city] || CITY_PHOTOS["大阪"] || { url: "", alt: city };
         return `
           <button class="dc-card" type="button" data-city="${esc(city)}" aria-pressed="${state.city === city}">
-            <img src="${esc(safeUrl(ph.url))}" alt="${esc(ph.alt)}" loading="lazy" onerror="this.parentElement.classList.add('img-err')" />
+            <img src="${esc(safeUrl(ph.url))}" alt="${esc(ph.alt)}" referrerpolicy="no-referrer" loading="lazy" onerror="this.parentElement.classList.add('img-err')" />
             <span class="dc-glare" aria-hidden="true"></span>
             <div class="dc-content">
               <div class="dc-city">${esc(city)}</div>
@@ -2219,6 +2293,7 @@ details.threshold-drawer .table-scroll { overflow-x: auto; }
           syncCitySelectionUi(btn);
           renderTableSection(getBasePool(), { animateRows: true });
           if (!chartDrawer.classList.contains("hidden")) renderTrendChart();
+          if (state.city) Motion.scrollToWellOnMobile();
         });
       });
 

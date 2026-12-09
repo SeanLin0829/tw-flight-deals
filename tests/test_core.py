@@ -519,6 +519,8 @@ def test_email_top_deals_pto_cap_daily_digest_and_report_features(tmp_path: Path
     assert "prefers-reduced-motion: reduce" in content
     assert "scroll-progress" in content
     assert "back-to-top" in content
+    assert "flight-explorer" in content
+    assert "scrollToWellOnMobile" in content
 
     # 驗證多位收件人解析與 MIME 附件組裝（mixed + alternative + base64 HTML 報表附件）
     assert parse_recipients("a@example.com, b@example.com; c@example.com, a@example.com") == [
