@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import functools
 import logging
 import re
 from dataclasses import dataclass
@@ -119,6 +120,7 @@ def _keyword_matches(keyword: str, lower_text: str) -> bool:
     return keyword in lower_text
 
 
+@functools.lru_cache(maxsize=256)
 def classify_airline(raw_name: str) -> AirlineInfo:
     """將 Google Flights 回傳的航空公司名稱正規化並判定為 fsc / lcc / unknown。"""
     cleaned = (raw_name or "").strip()

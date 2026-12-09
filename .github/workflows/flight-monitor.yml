@@ -16,30 +16,42 @@ on:
         type: boolean
 
 permissions:
-  contents: write
-  pages: write
-  id-token: write
+  contents: read
 
 concurrency:
   group: tw-flight-deals-monitor
   cancel-in-progress: false
 
 jobs:
-  # 階段一：Task 級輪詢 6 小分片平行抓取（6 台獨立 IP、單線程長 Session、每片 ~103 筆約 3 分鐘完跑）
+  # 階段一：Task 級輪詢 6 小分片多架構抓取（改用 ubuntu-24.04-arm 與 macos-latest 脫離最髒的 Azure x64 IP 池）
   scan-shards:
-    runs-on: ubuntu-latest
+    runs-on: ${{ matrix.os }}
     timeout-minutes: 15
     strategy:
       fail-fast: false
       max-parallel: 2
       matrix:
-        shard: [0, 1, 2, 3, 4, 5]
+        include:
+          - shard: 0
+            os: ubuntu-24.04-arm
+          - shard: 1
+            os: macos-latest
+          - shard: 2
+            os: ubuntu-24.04-arm
+          - shard: 3
+            os: ubuntu-24.04-arm
+          - shard: 4
+            os: macos-latest
+          - shard: 5
+            os: ubuntu-24.04-arm
     env:
       TZ: Asia/Taipei
+      FLIGHTS_PROXY: ${{ secrets.FLIGHTS_PROXY }}
 
     steps:
       - name: Check if shard should run
         id: gate
+        shell: bash
         env:
           INPUT_CITIES: ${{ inputs.cities }}
           SHARD_IDX: ${{ matrix.shard }}
@@ -65,23 +77,27 @@ jobs:
 
       - name: Install dependencies
         if: steps.gate.outputs.run == 'true'
+        shell: bash
         run: |
           python -m pip install --upgrade pip
           pip install -r requirements.txt
 
-      - name: Fetch Round-1 shard offers (single-thread long session)
+      - name: Fetch Round-1 shard offers (multi-arch single-thread long session)
         if: steps.gate.outputs.run == 'true'
+        shell: bash
         env:
           INPUT_CITIES: ${{ inputs.cities }}
           SHARD_IDX: ${{ matrix.shard }}
+          RUNNER_LABEL: ${{ matrix.os }}
         run: |
           mkdir -p shards
+          echo "Runner profile: ${RUNNER_LABEL} (${RUNNER_OS}/${RUNNER_ARCH})"
           if [ -n "$INPUT_CITIES" ]; then
             read -r -a CITY_ARR <<< "$INPUT_CITIES"
             echo "Manual test shard 0 for cities: ${CITY_ARR[*]}"
             python main.py --cities "${CITY_ARR[@]}" --shard-index 0 --shard-total 1 --concurrency 1 --no-transient-retry --dump-offers "shards/r1-shard-0.json"
           else
-            echo "Executing Round-1 shard ${SHARD_IDX}/6"
+            echo "Executing Round-1 shard ${SHARD_IDX}/6 on ${RUNNER_LABEL}"
             python main.py --shard-index "$SHARD_IDX" --shard-total 6 --concurrency 1 --no-transient-retry --dump-offers "shards/r1-shard-${SHARD_IDX}.json"
           fi
 
@@ -94,7 +110,7 @@ jobs:
           retention-days: 1
           if-no-files-found: ignore
 
-  # 階段二：彙整第一輪缺口，若失敗率 > 3% 才切分補抓任務清單（否則 0 秒跳過補抓階段）
+  # 階段二：彙整第一輪缺口，若失敗率 > 3% 才切分 Round-2 補抓清單（上限擴大至 6 片、跨 ARM64/macOS 交替分配）
   plan-backfill:
     needs: scan-shards
     if: ${{ !cancelled() }}
@@ -129,47 +145,112 @@ jobs:
           path: shards
           merge-multiple: true
 
-      - name: Plan conditional fresh-IP backfill
+      - name: Plan conditional Round-2 fresh-IP backfill
         id: plan
         run: |
           shopt -s nullglob
           SHARD_FILES=(shards/*.json)
           if [ ${#SHARD_FILES[@]} -eq 0 ]; then
-            echo "No Round-1 shards found; skipping backfill."
+            echo "No Round-1 shards found; skipping Round-2 backfill."
             echo "should_backfill=false" >> "$GITHUB_OUTPUT"
-            echo "matrix_json=[0]" >> "$GITHUB_OUTPUT"
+            echo 'matrix_json=[{"idx":0,"os":"macos-latest"}]' >> "$GITHUB_OUTPUT"
             exit 0
           fi
-          python main.py --prepare-backfill "${SHARD_FILES[@]}" --backfill-dir backfill
-          python -c "
+          python main.py --prepare-backfill "${SHARD_FILES[@]}" --backfill-dir backfill --min-fail-ratio 0.03 --max-backfill-shards 6
+          python - <<'PY'
           import json
-          p = json.load(open('backfill/plan.json', encoding='utf-8'))
-          sb = 'true' if p['should_backfill'] else 'false'
-          mj = json.dumps(p['matrix_indices'] or [0])
-          with open('$GITHUB_OUTPUT', 'a', encoding='utf-8') as f:
-              f.write(f'should_backfill={sb}\n')
-              f.write(f'matrix_json={mj}\n')
-          print('Backfill plan:', p)
-          "
+          import os
+          with open("backfill/plan.json", encoding="utf-8") as fp:
+              p = json.load(fp)
+          sb = "true" if p["should_backfill"] else "false"
+          indices = p["matrix_indices"] or [0]
+          runners = ["macos-latest", "ubuntu-24.04-arm"]
+          targets = [{"idx": idx, "os": runners[pos % len(runners)]} for pos, idx in enumerate(indices)]
+          with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as f:
+              f.write(f"should_backfill={sb}\n")
+              f.write(f"matrix_json={json.dumps(targets, separators=(',', ':'))}\n")
+          print("Round-2 Backfill plan:", p, "targets:", targets)
+          PY
 
-      - name: Upload backfill tasks artifact
+      - name: Upload Round-2 backfill tasks artifact
         if: steps.plan.outputs.should_backfill == 'true'
         uses: actions/upload-artifact@v4
         with:
-          name: backfill-tasks
+          name: backfill-tasks-r2
           path: backfill/tasks-*.json
           retention-days: 1
 
-  # 階段三：條件式換新 IP 補抓（僅針對第一輪失敗／早停任務，最多開 1~3 台全新 Runner IP）
+  # 階段三：Round-2 條件式換新 IP 補抓（最多 6 台跨 macOS/ARM64 獨立機房，max-parallel=2 錯開啟動）
   backfill-shards:
     needs: plan-backfill
     if: ${{ !cancelled() && needs.plan-backfill.outputs.should_backfill == 'true' }}
-    runs-on: ubuntu-latest
+    runs-on: ${{ matrix.target.os }}
     timeout-minutes: 15
     strategy:
       fail-fast: false
+      max-parallel: 2
       matrix:
-        bshard: ${{ fromJson(needs.plan-backfill.outputs.matrix_json) }}
+        target: ${{ fromJson(needs.plan-backfill.outputs.matrix_json) }}
+    env:
+      TZ: Asia/Taipei
+      FLIGHTS_PROXY: ${{ secrets.FLIGHTS_PROXY }}
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: "pip"
+          cache-dependency-path: "requirements.txt"
+
+      - name: Install dependencies
+        shell: bash
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt
+
+      - name: Download Round-2 backfill task list
+        uses: actions/download-artifact@v4
+        with:
+          name: backfill-tasks-r2
+          path: backfill
+
+      - name: Fetch Round-2 backfill tasks (fresh IP)
+        shell: bash
+        env:
+          BSHARD: ${{ matrix.target.idx }}
+          RUNNER_LABEL: ${{ matrix.target.os }}
+        run: |
+          mkdir -p shards
+          TASK_FILE="backfill/tasks-${BSHARD}.json"
+          if [ ! -f "$TASK_FILE" ]; then
+            echo "Task file $TASK_FILE not found; skipping."
+            exit 0
+          fi
+          echo "Executing Round-2 backfill shard ${BSHARD} on ${RUNNER_LABEL} (${RUNNER_OS}/${RUNNER_ARCH})"
+          python main.py --tasks-file "$TASK_FILE" --concurrency 1 --no-transient-retry --dump-offers "shards/r2-backfill-${BSHARD}.json"
+
+      - name: Upload Round-2 backfill artifact
+        if: hashFiles('shards/*.json') != ''
+        uses: actions/upload-artifact@v4
+        with:
+          name: flight-r2-backfill-${{ matrix.target.idx }}
+          path: shards/r2-backfill-${{ matrix.target.idx }}.json
+          retention-days: 1
+          if-no-files-found: ignore
+
+  # 階段四：Round-3 條件式救援規劃（僅當 R1+R2 合併後覆蓋率仍 < 85% 時才啟動，達標時 0 秒跳過）
+  plan-backfill-r3:
+    needs: [scan-shards, plan-backfill, backfill-shards]
+    if: ${{ !cancelled() && needs.plan-backfill.outputs.should_backfill == 'true' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      should_backfill: ${{ steps.plan.outputs.should_backfill }}
+      matrix_json: ${{ steps.plan.outputs.matrix_json }}
     env:
       TZ: Asia/Taipei
 
@@ -189,40 +270,120 @@ jobs:
           python -m pip install --upgrade pip
           pip install -r requirements.txt
 
-      - name: Download backfill task list
+      - name: Download Round-1 & Round-2 shard artifacts
         uses: actions/download-artifact@v4
         with:
-          name: backfill-tasks
-          path: backfill
+          pattern: flight-r*
+          path: shards
+          merge-multiple: true
 
-      - name: Fetch backfill tasks (fresh IP)
+      - name: Plan conditional Round-3 rescue backfill
+        id: plan
+        run: |
+          shopt -s nullglob
+          SHARD_FILES=(shards/*.json)
+          if [ ${#SHARD_FILES[@]} -eq 0 ]; then
+            echo "should_backfill=false" >> "$GITHUB_OUTPUT"
+            echo 'matrix_json=[{"idx":0,"os":"macos-latest"}]' >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          python main.py --prepare-backfill "${SHARD_FILES[@]}" --backfill-dir backfill-r3 --min-fail-ratio 0.15 --max-backfill-shards 4
+          python - <<'PY'
+          import json
+          import os
+          with open("backfill-r3/plan.json", encoding="utf-8") as fp:
+              p = json.load(fp)
+          sb = "true" if p["should_backfill"] else "false"
+          indices = p["matrix_indices"] or [0]
+          # 第三輪救援以非 Azure 的 macos-latest 為主力，搭配 ARM64 交叉分散
+          runners = ["macos-latest", "macos-latest", "ubuntu-24.04-arm", "macos-latest"]
+          targets = [{"idx": idx, "os": runners[pos % len(runners)]} for pos, idx in enumerate(indices)]
+          with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as f:
+              f.write(f"should_backfill={sb}\n")
+              f.write(f"matrix_json={json.dumps(targets, separators=(',', ':'))}\n")
+          print("Round-3 Rescue plan:", p, "targets:", targets)
+          PY
+
+      - name: Upload Round-3 rescue tasks artifact
+        if: steps.plan.outputs.should_backfill == 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: backfill-tasks-r3
+          path: backfill-r3/tasks-*.json
+          retention-days: 1
+
+  # 階段五：Round-3 條件式救援補抓（僅在 R1+R2 仍低於 85% 覆蓋率時執行）
+  backfill-shards-r3:
+    needs: plan-backfill-r3
+    if: ${{ !cancelled() && needs.plan-backfill-r3.outputs.should_backfill == 'true' }}
+    runs-on: ${{ matrix.target.os }}
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      max-parallel: 2
+      matrix:
+        target: ${{ fromJson(needs.plan-backfill-r3.outputs.matrix_json) }}
+    env:
+      TZ: Asia/Taipei
+      FLIGHTS_PROXY: ${{ secrets.FLIGHTS_PROXY }}
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: "pip"
+          cache-dependency-path: "requirements.txt"
+
+      - name: Install dependencies
+        shell: bash
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt
+
+      - name: Download Round-3 rescue task list
+        uses: actions/download-artifact@v4
+        with:
+          name: backfill-tasks-r3
+          path: backfill-r3
+
+      - name: Fetch Round-3 rescue tasks (fresh non-Azure IP)
+        shell: bash
         env:
-          BSHARD: ${{ matrix.bshard }}
+          BSHARD: ${{ matrix.target.idx }}
+          RUNNER_LABEL: ${{ matrix.target.os }}
         run: |
           mkdir -p shards
-          TASK_FILE="backfill/tasks-${BSHARD}.json"
+          TASK_FILE="backfill-r3/tasks-${BSHARD}.json"
           if [ ! -f "$TASK_FILE" ]; then
             echo "Task file $TASK_FILE not found; skipping."
             exit 0
           fi
-          echo "Executing Round-2 backfill shard ${BSHARD}"
-          python main.py --tasks-file "$TASK_FILE" --concurrency 1 --no-transient-retry --dump-offers "shards/r2-backfill-${BSHARD}.json"
+          echo "Executing Round-3 rescue shard ${BSHARD} on ${RUNNER_LABEL} (${RUNNER_OS}/${RUNNER_ARCH})"
+          python main.py --tasks-file "$TASK_FILE" --concurrency 1 --no-transient-retry --dump-offers "shards/r3-backfill-${BSHARD}.json"
 
-      - name: Upload Round-2 backfill artifact
+      - name: Upload Round-3 rescue artifact
         if: hashFiles('shards/*.json') != ''
         uses: actions/upload-artifact@v4
         with:
-          name: flight-r2-backfill-${{ matrix.bshard }}
-          path: shards/r2-backfill-${{ matrix.bshard }}.json
+          name: flight-r3-backfill-${{ matrix.target.idx }}
+          path: shards/r3-backfill-${{ matrix.target.idx }}.json
           retention-days: 1
           if-no-files-found: ignore
 
-  # 階段四：單一 Job 歸約合併全部分片、統一評級、寫入 SQLite、寄信與部署（覆蓋率 < 80% 自動保護舊看板）
+  # 階段六：單一 Job 歸約合併全部分片 (R1+R2+R3)、統一評級、寫入 SQLite、寄信與部署（覆蓋率 < 80% 自動保護舊看板）
   merge-and-notify:
-    needs: [scan-shards, plan-backfill, backfill-shards]
+    needs: [scan-shards, plan-backfill, backfill-shards, plan-backfill-r3, backfill-shards-r3]
     if: ${{ !cancelled() }}
     runs-on: ubuntu-latest
     timeout-minutes: 10
+    permissions:
+      contents: write
+      pages: write
+      id-token: write
     environment:
       name: github-pages
       url: ${{ steps.deployment.outputs.page_url }}
@@ -253,7 +414,7 @@ jobs:
       - name: Run unit tests sanity check
         run: pytest -q
 
-      - name: Download all Round-1 & Round-2 shard artifacts
+      - name: Download all Round-1, Round-2 & Round-3 shard artifacts
         uses: actions/download-artifact@v4
         with:
           pattern: flight-r*
@@ -263,12 +424,26 @@ jobs:
       - name: Restore SQLite history database from Release Asset
         run: |
           mkdir -p data
-          if gh release download db-snapshot -p "flight_prices.db" -D data --clobber 2>/dev/null; then
-            echo "Restored data/flight_prices.db from db-snapshot release asset."
+          HAS_DB_ASSET=$(gh release view db-snapshot --json assets -q '[.assets[].name] | index("flight_prices.db") != null' 2>/dev/null || echo "missing_release")
+          if [ "$HAS_DB_ASSET" = "true" ]; then
+            DOWNLOAD_OK=0
+            for attempt in 1 2 3; do
+              if gh release download db-snapshot -p "flight_prices.db" -D data --clobber; then
+                DOWNLOAD_OK=1
+                echo "Restored data/flight_prices.db from db-snapshot release asset (attempt $attempt)."
+                break
+              fi
+              echo "Warning: download attempt $attempt failed; retrying in 5s..."
+              sleep 5
+            done
+            if [ "$DOWNLOAD_OK" -ne 1 ]; then
+              echo "Error: db-snapshot release contains flight_prices.db but all download attempts failed. Aborting to prevent overwriting history DB."
+              exit 1
+            fi
           elif [ -f data/flight_prices.db ]; then
-            echo "db-snapshot release not found yet; using repository seed database."
+            echo "db-snapshot release asset not found yet ($HAS_DB_ASSET); using repository seed database."
           else
-            echo "No existing database found; starting fresh."
+            echo "No existing database found ($HAS_DB_ASSET); starting fresh."
           fi
 
       - name: Merge shards (Task-Key reduction), analyze deals & send Dusk email

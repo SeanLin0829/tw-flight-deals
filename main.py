@@ -99,7 +99,15 @@ def run_scan(args: argparse.Namespace) -> int:
 
     if args.days is not None or args.concurrency is not None:
         if args.days is not None:
-            config = replace(config, general=replace(config.general, max_days_ahead=int(args.days)))
+            override_days = int(args.days)
+            if override_days < config.general.min_days_ahead:
+                logger.error(
+                    "--days (%d) 不可小於 min_days_ahead (%d)",
+                    override_days,
+                    config.general.min_days_ahead,
+                )
+                return 1
+            config = replace(config, general=replace(config.general, max_days_ahead=override_days))
         if args.concurrency is not None:
             config = replace(config, scanner=replace(config.scanner, concurrency=max(1, int(args.concurrency))))
 
@@ -118,6 +126,8 @@ def run_scan(args: argparse.Namespace) -> int:
         plan = prepare_backfill_plan(
             shard_paths,
             backfill_dir=Path(args.backfill_dir),
+            min_fail_ratio=args.min_fail_ratio,
+            max_backfill_shards=args.max_backfill_shards,
         )
         print(
             f"補抓規劃完成：總任務 {plan['total_planned']} | 失敗 {plan['failed_count']} "
@@ -270,6 +280,18 @@ def build_parser() -> argparse.ArgumentParser:
         help="彙整第一輪分片 JSON，計算缺口並輸出補抓任務檔至 --backfill-dir",
     )
     parser.add_argument("--backfill-dir", type=str, default="backfill", help="補抓規劃輸出目錄")
+    parser.add_argument(
+        "--min-fail-ratio",
+        type=float,
+        default=0.03,
+        help="啟動補抓之最低失敗率門檻（預設 0.03；第三輪救援可設為 0.15）",
+    )
+    parser.add_argument(
+        "--max-backfill-shards",
+        type=int,
+        default=6,
+        help="單輪補抓最多切分之分片數（預設 6）",
+    )
     parser.add_argument(
         "--from-shards",
         nargs="+",

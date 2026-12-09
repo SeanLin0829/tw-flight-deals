@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import bisect
 import statistics
 from collections import defaultdict
 from dataclasses import dataclass, field
@@ -12,8 +13,8 @@ from src.calendar_utils import HolidayCalendar, TripCalendarInfo
 from src.clock import is_evening_departure, is_redeye_departure, iso_taipei, now_taipei, parse_taipei_datetime
 from src.config_loader import AppConfig
 from src.database import (
+    EMPTY_HISTORICAL_STATS,
     FlightDatabase,
-    HistoricalStats,
     PriceSnapshotRow,
     evaluate_notification_eligibility,
 )
@@ -117,10 +118,10 @@ def _select_ref_pool(
 
 
 def _compute_percentile_rank(value: int, sorted_pool: list[int]) -> int:
-    """計算報價在同類型價格池中的百分位（0=最低，100=最高）。"""
+    """使用二分搜尋計算報價在同類型價格池中的百分位（0=最低，100=最高）。"""
     if len(sorted_pool) <= 1:
         return 0
-    le_count = sum(1 for x in sorted_pool if x <= value)
+    le_count = bisect.bisect_right(sorted_pool, value)
     return int(round(((le_count - 1) / (len(sorted_pool) - 1)) * 100))
 
 
@@ -365,12 +366,44 @@ def evaluate_offers(
             if prev_bare is None or offer.price < prev_bare[0]:
                 lcc_min_bare_by_trip[tkey] = (offer.price, offer.airline_name)
 
-    # 預先排序各城市×類型價格池以計算百分位 rank
+    # 預先排序各城市×類型價格池以計算百分位 rank，並預先快取各分池中位數避免主迴圈重複排序
     sorted_bag_type_city = {k: sorted(v) for k, v in bag_type_city_buckets.items()}
     sorted_bare_type_city = {k: sorted(v) for k, v in bare_type_city_buckets.items()}
+    bag_median_cache: dict[tuple[str, str, str], int | None] = {}
+    bare_median_cache: dict[tuple[str, str, str], int | None] = {}
 
-    # 第二階段：批次預取歷史統計、前次快照時間與通知去重表（零 N+1 查詢）
-    route_stats_cache: dict[tuple[str, str, str, str], HistoricalStats] = {}
+    def _get_ref_median(
+        cache: dict[tuple[str, str, str], int | None],
+        *,
+        city_code: str,
+        carrier_type: str,
+        trip_category: str,
+        type_cat_buckets: dict[tuple[str, str, str], list[int]],
+        type_city_buckets: dict[tuple[str, str], list[int]],
+        city_cat_buckets: dict[tuple[str, str], list[int]],
+        fallback_price: int,
+    ) -> int:
+        mkey = (city_code, carrier_type, trip_category)
+        if mkey not in cache:
+            pool = _select_ref_pool(
+                city_code=city_code,
+                carrier_type=carrier_type,
+                trip_category=trip_category,
+                type_cat_buckets=type_cat_buckets,
+                type_city_buckets=type_city_buckets,
+                city_cat_buckets=city_cat_buckets,
+            )
+            cache[mkey] = int(round(statistics.median(pool))) if pool else None
+        cached_val = cache[mkey]
+        return cached_val if cached_val is not None else fallback_price
+
+    # 第二階段：單次 SQL 批次預載歷史統計索引、前次快照時間與通知去重表（真正零 N+1 查詢）
+    history_index = db.load_route_history_index(
+        days=30,
+        window_days=config.alerts.history_window_days,
+        percentile_q=config.alerts.history_percentile,
+        now=ref_now,
+    )
     all_deal_keys = [dk for _, _, _, dk, _, _ in prepared]
     prev_snaps_map = db.get_latest_deal_snapshots_map(
         deal_keys=all_deal_keys,
@@ -392,25 +425,27 @@ def evaluate_offers(
         is_below_threshold = (not is_unknown) and (offer.price <= threshold)
         threshold_drop_ratio = savings / max(1, threshold)
 
-        # FSC / LCC 分池行情價（消除東京 FSC 主導造成廉航虛胖成 S 級的偏差）
-        bag_pool = _select_ref_pool(
+        # FSC / LCC 分池行情價（O(1) 查表，消除東京 FSC 主導造成廉航虛胖成 S 級的偏差）
+        market_ref = _get_ref_median(
+            bag_median_cache,
             city_code=city,
             carrier_type=offer.carrier_type,
             trip_category=cal_info.trip_category,
             type_cat_buckets=bag_type_cat_buckets,
             type_city_buckets=bag_type_city_buckets,
             city_cat_buckets=bag_city_cat_buckets,
+            fallback_price=eff_price,
         )
-        bare_pool = _select_ref_pool(
+        bare_ref = _get_ref_median(
+            bare_median_cache,
             city_code=city,
             carrier_type=offer.carrier_type,
             trip_category=cal_info.trip_category,
             type_cat_buckets=bare_type_cat_buckets,
             type_city_buckets=bare_type_city_buckets,
             city_cat_buckets=bare_city_cat_buckets,
+            fallback_price=offer.price,
         )
-        market_ref = int(round(statistics.median(bag_pool))) if bag_pool else eff_price
-        bare_ref = int(round(statistics.median(bare_pool))) if bare_pool else offer.price
         save_pct = int(round(((market_ref - eff_price) / market_ref) * 100)) if market_ref > 0 else 0
         save_pct_bare = int(round(((bare_ref - offer.price) / bare_ref) * 100)) if bare_ref > 0 else 0
 
@@ -434,22 +469,18 @@ def evaluate_offers(
                 if inv_bare > 0:
                     inv_lcc_airline = lcc_bare_name
 
-        # 私人歷史票價查詢（依城市 × 航空類型 × 假別 × 出發日快取，同檔期 ±30 天比對避免跨季混池）
-        rkey = (city, offer.carrier_type, cal_info.trip_category, offer.depart_date.isoformat())
-        if rkey not in route_stats_cache:
-            route_stats_cache[rkey] = db.get_route_stats(
+        # 私人歷史票價查詢（記憶體 bisect 同檔期 ±30 天比對，unknown 跳過查詢）
+        if is_unknown:
+            stats = EMPTY_HISTORICAL_STATS
+        else:
+            stats = history_index.get_stats(
                 dest_city_code=city,
                 carrier_type=offer.carrier_type,
                 trip_category=cal_info.trip_category,
-                days=30,
-                window_days=config.alerts.history_window_days,
-                percentile_q=config.alerts.history_percentile,
-                now=ref_now,
                 target_depart_date=offer.depart_date,
                 depart_window_days=30,
                 min_seasonal_scan_days=config.alerts.history_min_days,
             )
-        stats = route_stats_cache[rkey]
         history_ready = (not is_unknown) and (stats.distinct_scan_days >= config.alerts.history_min_days)
 
         drop_pct: float | None = None

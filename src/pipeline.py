@@ -10,7 +10,7 @@ from concurrent.futures import ThreadPoolExecutor, as_completed
 from dataclasses import asdict, dataclass, field
 from datetime import date, datetime, timedelta
 from pathlib import Path
-from typing import Any, Callable
+from typing import Any
 
 from src.analyzer import AnalysisResult, evaluate_offers
 from src.calendar_utils import HolidayCalendar
@@ -216,9 +216,40 @@ def dump_fetch_batch(batch: FetchBatchResult, output_path: Path) -> Path:
     return output_path
 
 
+def _offer_dedup_key(offer: FlightOffer) -> tuple[str, str, date, date, str, str]:
+    return (
+        offer.origin,
+        offer.dest,
+        offer.depart_date,
+        offer.return_date,
+        offer.airline_name,
+        offer.depart_time,
+    )
+
+
+def _merge_offer_if_better(
+    best_by_key: dict[tuple[str, str, date, date, str, str], FlightOffer],
+    offer: FlightOffer,
+) -> None:
+    """同航線/日期/航司/起飛時間去重：優先保留較低價；同價優先保留含 Price Insights 或最佳航班者。"""
+    key = _offer_dedup_key(offer)
+    prev = best_by_key.get(key)
+    if prev is None:
+        best_by_key[key] = offer
+        return
+    if offer.price < prev.price:
+        best_by_key[key] = offer
+        return
+    if offer.price == prev.price:
+        prev_score = (1 if prev.price_insights is not None else 0, 1 if prev.is_best else 0)
+        new_score = (1 if offer.price_insights is not None else 0, 1 if offer.is_best else 0)
+        if new_score > prev_score:
+            best_by_key[key] = offer
+
+
 def load_and_merge_shards(shard_paths: list[Path]) -> FetchBatchResult:
     """讀取並合併多個分片 JSON（含補抓輪次），以 Task-Key 歸約精準計算真實覆蓋率。"""
-    valid_paths = [p for p in shard_paths if p.is_file()]
+    valid_paths = sorted((p for p in shard_paths if p.is_file()), key=lambda p: str(p))
     if not valid_paths:
         now = now_taipei()
         return FetchBatchResult(
@@ -241,8 +272,7 @@ def load_and_merge_shards(shard_paths: list[Path]) -> FetchBatchResult:
     blocked = 0
     circuit_tripped = False
     error_samples: list[str] = []
-    merged_offers: list[FlightOffer] = []
-    seen_keys: set[tuple[str, str, date, date, str, str]] = set()
+    best_offers_by_key: dict[tuple[str, str, date, date, str, str], FlightOffer] = {}
     succeeded_set: set[str] = set()
     failed_map: dict[str, dict[str, str]] = {}
     has_task_tracking = False
@@ -275,18 +305,7 @@ def load_and_merge_shards(shard_paths: list[Path]) -> FetchBatchResult:
                     failed_map[tk] = fitem
 
         for item in raw.get("offers", []):
-            offer = _deserialize_offer(item)
-            dedup_key = (
-                offer.origin,
-                offer.dest,
-                offer.depart_date,
-                offer.return_date,
-                offer.airline_name,
-                offer.depart_time,
-            )
-            if dedup_key not in seen_keys:
-                seen_keys.add(dedup_key)
-                merged_offers.append(offer)
+            _merge_offer_if_better(best_offers_by_key, _deserialize_offer(item))
 
     # Task-Key 歸約：只要任一輪（首輪或補抓輪）成功，即從殘餘失敗清單中移除
     unresolved_failed = {tk: fitem for tk, fitem in failed_map.items() if tk not in succeeded_set}
@@ -311,7 +330,7 @@ def load_and_merge_shards(shard_paths: list[Path]) -> FetchBatchResult:
         blocked_count=blocked,
         circuit_tripped=circuit_tripped,
         error_samples=error_samples,
-        offers=merged_offers,
+        offers=list(best_offers_by_key.values()),
         succeeded_tasks=sorted(succeeded_set),
         failed_tasks=list(unresolved_failed.values()),
     )
@@ -323,7 +342,7 @@ def prepare_backfill_plan(
     *,
     min_fail_ratio: float = 0.03,
     max_tasks_per_shard: int = 95,
-    max_backfill_shards: int = 3,
+    max_backfill_shards: int = 6,
 ) -> dict[str, Any]:
     """彙整第一輪分片失敗任務，決定是否啟動換新 IP 條件式補抓並切分補抓任務檔。"""
     merged = load_and_merge_shards(shard_paths)
@@ -426,8 +445,7 @@ def run_fetch_only(
         retry_transient_data=retry_transient_data,
     )
 
-    all_offers: list[FlightOffer] = []
-    seen_offer_keys: set[tuple[str, str, date, date, str, str]] = set()
+    best_offers_by_key: dict[tuple[str, str, date, date, str, str], FlightOffer] = {}
     succeeded_tasks: list[str] = []
     failed_tasks: list[dict[str, str]] = []
     done = 0
@@ -452,10 +470,11 @@ def run_fetch_only(
         return task, res
 
     with ThreadPoolExecutor(max_workers=workers) as executor:
-        futures = [executor.submit(_run_one, t) for t in tasks]
-        for fut in as_completed(futures):
+        future_to_task = {executor.submit(_run_one, t): t for t in tasks}
+        for fut in as_completed(future_to_task):
+            task = future_to_task[fut]
             try:
-                task, res = fut.result()
+                _, res = fut.result()
                 origin, dest, _, city_name, _, dep, ret = task
                 tkey = _task_key(origin, dest, dep, ret)
                 with lock:
@@ -463,17 +482,14 @@ def run_fetch_only(
                     if res.status in ("blocked", "error", "circuit_open"):
                         failed += 1
                         failed_tasks.append(_serialize_task(task))
-                        if res.status in ("blocked", "circuit_open"):
+                        if res.status == "blocked":
                             blocked += 1
                         if res.error_message and len(error_samples) < 5:
                             error_samples.append(f"{origin}->{dest} {dep}: {res.error_message}")
                     else:
                         succeeded_tasks.append(tkey)
                     for o in res.offers:
-                        dedup_key = (o.origin, o.dest, o.depart_date, o.return_date, o.airline_name, o.depart_time)
-                        if dedup_key not in seen_offer_keys:
-                            seen_offer_keys.add(dedup_key)
-                            all_offers.append(o)
+                        _merge_offer_if_better(best_offers_by_key, o)
                     if done % 25 == 0 or done == total_queries or done <= 3:
                         logger.info(
                             "進度 [%d/%d] %s -> %s (%s) %s~%s：狀態=%s，取得 %d 筆",
@@ -488,12 +504,16 @@ def run_fetch_only(
                             len(res.offers),
                         )
             except Exception as exc:  # noqa: BLE001
+                origin, dest, _, _, _, dep, _ = task
                 with lock:
                     done += 1
                     failed += 1
+                    failed_tasks.append(_serialize_task(task))
                     if len(error_samples) < 5:
-                        error_samples.append(str(exc))
-                logger.error("單筆任務執行發生未預期錯誤：%s", exc)
+                        error_samples.append(f"{origin}->{dest} {dep}: {exc}")
+                logger.error("單筆任務執行發生未預期錯誤 (%s->%s %s)：%s", origin, dest, dep, exc)
+
+    all_offers = list(best_offers_by_key.values())
 
     batch = FetchBatchResult(
         started_at=started_at,

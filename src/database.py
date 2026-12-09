@@ -2,9 +2,11 @@
 
 from __future__ import annotations
 
+import bisect
 import logging
 import math
 import sqlite3
+from collections import defaultdict
 from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import date, datetime, timedelta
@@ -85,6 +87,128 @@ class NotifiedRecord:
     return_date: str
     airline_name: str
     notified_at: datetime | None = None
+
+
+EMPTY_HISTORICAL_STATS = HistoricalStats(
+    avg_price_30d=None,
+    min_price_30d=None,
+    sample_count=0,
+    distinct_scan_days=0,
+    min_price_90d=None,
+    p5_price_90d=None,
+    p50_price_90d=None,
+)
+
+
+def _compute_stats_from_entries(
+    entries: list[tuple[str, int]],
+    *,
+    cutoff_30d_date: str,
+    percentile_q: float,
+) -> HistoricalStats:
+    """從 (scan_date, daily_min_price) 清單計算 HistoricalStats。"""
+    if not entries:
+        return EMPTY_HISTORICAL_STATS
+
+    prices_long = sorted(p for _, p in entries)
+    scan_days = {sd for sd, _ in entries if sd}
+    prices_30d = [p for sd, p in entries if sd >= cutoff_30d_date]
+
+    avg_30 = (sum(prices_30d) / len(prices_30d)) if prices_30d else None
+    min_30 = min(prices_30d) if prices_30d else None
+
+    return HistoricalStats(
+        avg_price_30d=float(avg_30) if avg_30 is not None else None,
+        min_price_30d=int(min_30) if min_30 is not None else None,
+        sample_count=len(prices_30d),
+        distinct_scan_days=len(scan_days),
+        min_price_90d=prices_long[0],
+        p5_price_90d=_percentile(prices_long, percentile_q),
+        p50_price_90d=_percentile(prices_long, 0.50),
+    )
+
+
+class RouteHistoryIndex:
+    """單次 SQL 預載之歷史票價記憶體索引，以 bisect 快速切出 ±30 天同檔期統計，消除 N+1 查詢。"""
+
+    def __init__(
+        self,
+        buckets: dict[tuple[str, str, str], tuple[list[str], list[tuple[str, int]]]],
+        *,
+        cutoff_30d_date: str,
+        percentile_q: float = 0.05,
+    ) -> None:
+        self._buckets = buckets
+        self._cutoff_30d_date = cutoff_30d_date
+        self._percentile_q = percentile_q
+        self._full_stats_cache: dict[tuple[str, str, str], HistoricalStats] = {}
+        self._seasonal_cache: dict[tuple[str, str, str, str], HistoricalStats] = {}
+
+    def _get_full_stats(self, bucket_key: tuple[str, str, str]) -> HistoricalStats:
+        cached = self._full_stats_cache.get(bucket_key)
+        if cached is not None:
+            return cached
+        bucket = self._buckets.get(bucket_key)
+        if not bucket:
+            self._full_stats_cache[bucket_key] = EMPTY_HISTORICAL_STATS
+            return EMPTY_HISTORICAL_STATS
+        stats = _compute_stats_from_entries(
+            bucket[1],
+            cutoff_30d_date=self._cutoff_30d_date,
+            percentile_q=self._percentile_q,
+        )
+        self._full_stats_cache[bucket_key] = stats
+        return stats
+
+    def get_stats(
+        self,
+        *,
+        dest_city_code: str,
+        carrier_type: str,
+        trip_category: str,
+        target_depart_date: date | str | None = None,
+        depart_window_days: int = 30,
+        min_seasonal_scan_days: int = 7,
+    ) -> HistoricalStats:
+        bucket_key = (dest_city_code.upper(), carrier_type, trip_category)
+        bucket = self._buckets.get(bucket_key)
+        if not bucket:
+            return EMPTY_HISTORICAL_STATS
+
+        if target_depart_date is None:
+            return self._get_full_stats(bucket_key)
+
+        target_dep = (
+            date.fromisoformat(target_depart_date)
+            if isinstance(target_depart_date, str)
+            else target_depart_date
+        )
+        dep_iso = target_dep.isoformat()
+        cache_key = (*bucket_key, dep_iso)
+        cached = self._seasonal_cache.get(cache_key)
+        if cached is not None:
+            return cached
+
+        dep_start = (target_dep - timedelta(days=depart_window_days)).isoformat()
+        dep_end = (target_dep + timedelta(days=depart_window_days)).isoformat()
+        depart_dates, entries = bucket
+        lo = bisect.bisect_left(depart_dates, dep_start)
+        hi = bisect.bisect_right(depart_dates, dep_end)
+        if lo < hi:
+            seasonal_entries = entries[lo:hi]
+            seasonal_scan_days = {sd for sd, _ in seasonal_entries if sd}
+            if len(seasonal_scan_days) >= min_seasonal_scan_days:
+                stats = _compute_stats_from_entries(
+                    seasonal_entries,
+                    cutoff_30d_date=self._cutoff_30d_date,
+                    percentile_q=self._percentile_q,
+                )
+                self._seasonal_cache[cache_key] = stats
+                return stats
+
+        stats = self._get_full_stats(bucket_key)
+        self._seasonal_cache[cache_key] = stats
+        return stats
 
 
 def _percentile(sorted_vals: list[int], q: float) -> int | None:
@@ -209,7 +333,7 @@ class FlightDatabase:
                 ON price_snapshots (dest_city_code, carrier_type, trip_category, scanned_at, price);
 
                 CREATE INDEX IF NOT EXISTS idx_snapshots_deal_key_time
-                ON price_snapshots (deal_key, scanned_at DESC);
+                ON price_snapshots (deal_key, scanned_at DESC, price);
 
                 CREATE INDEX IF NOT EXISTS idx_snapshots_scan_date
                 ON price_snapshots (scan_date);
@@ -356,6 +480,62 @@ class FlightDatabase:
             total_snapshots=int(row["cnt"] or 0),
         )
 
+    def load_route_history_index(
+        self,
+        *,
+        days: int = 30,
+        window_days: int = 90,
+        percentile_q: float = 0.05,
+        now: datetime | None = None,
+    ) -> RouteHistoryIndex:
+        """單一連線、單次 SQL 預載視窗內每日最低價歷史，供批次評估使用（消除 N+1 連線與 GROUP BY）。"""
+        ref_now = parse_taipei_datetime(iso_taipei(now))
+        cutoff_long = iso_taipei(ref_now - timedelta(days=max(days, window_days)))
+        cutoff_30d_date = (ref_now - timedelta(days=days)).date().isoformat()
+        before_iso = iso_taipei(ref_now)
+
+        raw_buckets: dict[tuple[str, str, str], list[tuple[str, str, int]]] = defaultdict(list)
+        with self._session() as conn:
+            rows = conn.execute(
+                """
+                SELECT
+                    dest_city_code,
+                    carrier_type,
+                    trip_category,
+                    depart_date,
+                    scan_date,
+                    MIN(price) AS daily_min_price
+                FROM price_snapshots
+                WHERE scanned_at >= ?
+                  AND scanned_at < ?
+                GROUP BY dest_city_code, carrier_type, trip_category, depart_date, scan_date, deal_key
+                """,
+                (cutoff_long, before_iso),
+            ).fetchall()
+            for r in rows:
+                bkey = (str(r["dest_city_code"]).upper(), str(r["carrier_type"]), str(r["trip_category"]))
+                raw_buckets[bkey].append(
+                    (
+                        str(r["depart_date"] or ""),
+                        str(r["scan_date"] or ""),
+                        int(r["daily_min_price"]),
+                    )
+                )
+
+        sorted_buckets: dict[tuple[str, str, str], tuple[list[str], list[tuple[str, int]]]] = {}
+        for bkey, items in raw_buckets.items():
+            items.sort(key=lambda x: x[0])
+            sorted_buckets[bkey] = (
+                [x[0] for x in items],
+                [(x[1], x[2]) for x in items],
+            )
+
+        return RouteHistoryIndex(
+            sorted_buckets,
+            cutoff_30d_date=cutoff_30d_date,
+            percentile_q=percentile_q,
+        )
+
     def get_route_stats(
         self,
         *,
@@ -492,7 +672,7 @@ class FlightDatabase:
                             deal_key,
                             price,
                             scanned_at,
-                            ROW_NUMBER() OVER (PARTITION BY deal_key ORDER BY scanned_at DESC) AS rn
+                            ROW_NUMBER() OVER (PARTITION BY deal_key ORDER BY scanned_at DESC, price ASC) AS rn
                         FROM price_snapshots
                         WHERE deal_key IN ({placeholders})
                           AND scanned_at >= ?
@@ -652,6 +832,7 @@ class FlightDatabase:
         if pruned_snaps + pruned_alerts >= vacuum_threshold:
             conn = sqlite3.connect(self.db_path, timeout=30.0)
             try:
+                conn.execute("PRAGMA busy_timeout = 15000")
                 conn.execute("VACUUM")
             finally:
                 conn.close()

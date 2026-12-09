@@ -72,6 +72,13 @@ class HolidayCalendar:
                 logger.warning("config.yaml 補班日日期格式無效，已略過：%s", ds)
 
         self._lw_cache: dict[tuple[date, date], list[LongWeekend]] = {}
+        self._trip_cache: dict[tuple[date, date, str], TripCalendarInfo] = {}
+        self._precomputed_start = date(self._years[0], 1, 1) - timedelta(days=10)
+        self._precomputed_end = date(self._years[-1], 12, 31) + timedelta(days=10)
+        self._all_long_weekends = self._scan_long_weekends_in_range(
+            self._precomputed_start,
+            self._precomputed_end,
+        )
 
     def get_tw_holiday_name(self, d: date) -> str | None:
         if d in self._makeup_workdays:
@@ -98,16 +105,7 @@ class HolidayCalendar:
             return True
         return d.weekday() >= 5  # 週六 (5) 或 週日 (6)
 
-    def find_tw_long_weekends(self, start: date, end: date) -> list[LongWeekend]:
-        """找出區間內所有連續放假 >= min_consecutive_holiday_days 且包含國定假日的台灣連假（含快取）。"""
-        cache_key = (start, end)
-        cached = self._lw_cache.get(cache_key)
-        if cached is not None:
-            return cached
-
-        scan_start = start - timedelta(days=10)
-        scan_end = end + timedelta(days=10)
-
+    def _scan_long_weekends_in_range(self, scan_start: date, scan_end: date) -> list[LongWeekend]:
         blocks: list[list[date]] = []
         current: list[date] = []
         cur = scan_start
@@ -134,8 +132,6 @@ class HolidayCalendar:
                     names.append(h)
             if not names:
                 continue
-            if blk[-1] < start or blk[0] > end:
-                continue
             label = _simplify_holiday_label(names)
             result.append(
                 LongWeekend(
@@ -145,6 +141,21 @@ class HolidayCalendar:
                     length=len(blk),
                 )
             )
+        return result
+
+    def find_tw_long_weekends(self, start: date, end: date) -> list[LongWeekend]:
+        """找出區間內所有連續放假 >= min_consecutive_holiday_days 且包含國定假日的台灣連假（含預計算與快取）。"""
+        cache_key = (start, end)
+        cached = self._lw_cache.get(cache_key)
+        if cached is not None:
+            return cached
+
+        if start >= self._precomputed_start + timedelta(days=10) and end <= self._precomputed_end - timedelta(days=10):
+            result = [lw for lw in self._all_long_weekends if lw.end_date >= start and lw.start_date <= end]
+        else:
+            scanned = self._scan_long_weekends_in_range(start - timedelta(days=10), end + timedelta(days=10))
+            result = [lw for lw in scanned if lw.end_date >= start and lw.start_date <= end]
+
         self._lw_cache[cache_key] = result
         return result
 
@@ -159,9 +170,14 @@ class HolidayCalendar:
         return pto
 
     def classify_trip(self, depart: date, ret: date, dest_country: str) -> TripCalendarInfo:
-        """分析某組去回日期的假日分類、台灣連假名稱、日韓當地假日與需請假天數。"""
+        """分析某組去回日期的假日分類、台灣連假名稱、日韓當地假日與需請假天數（含實例級快取）。"""
         if ret < depart:
             raise ValueError("回程日期不可早於出發日期")
+
+        tkey = (depart, ret, dest_country.upper())
+        cached = self._trip_cache.get(tkey)
+        if cached is not None:
+            return cached
 
         total_days = (ret - depart).days + 1
         pto_days = 0
@@ -214,7 +230,7 @@ class HolidayCalendar:
             trip_category = "weekday"
             holiday_label = f"平日（含{_simplify_holiday_label(tw_holidays)}）" if tw_holidays else "平日"
 
-        return TripCalendarInfo(
+        info = TripCalendarInfo(
             depart_date=depart,
             return_date=ret,
             total_days=total_days,
@@ -224,6 +240,8 @@ class HolidayCalendar:
             tw_holidays=tw_holidays,
             dest_holidays=dest_holidays,
         )
+        self._trip_cache[tkey] = info
+        return info
 
     def _build_windows_from_combos(
         self,

@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import json
 import logging
+import math
+import os
 import random
 import threading
 import time
@@ -27,6 +29,16 @@ _DEFAULT_HEADERS = {
     "Accept-Language": "zh-TW,zh;q=0.9,en-US;q=0.8,en;q=0.7",
 }
 _PRIMP_CLIENT_CLS = fetch_flights_html.__globals__.get("Client")
+# 經 primp 2.0.2 實測有效之主流瀏覽器指紋池（跨 Runner 與重置 Session 時輪替，降低單一指紋聚合風控）
+_BROWSER_PROFILES: tuple[tuple[str, str], ...] = (
+    ("chrome_145", "macos"),
+    ("chrome_145", "windows"),
+    ("chrome_144", "macos"),
+    ("chrome_144", "windows"),
+    ("safari_18.5", "macos"),
+    ("edge_145", "windows"),
+    ("firefox_140", "windows"),
+)
 # 台北來回日韓兩地機場稅＋燃油附加費地板價防呆（過濾美金誤抓或 HTML 解析髒資料）
 _MIN_VALID_ROUNDTRIP_PRICE_TWD = 2800
 
@@ -201,12 +213,12 @@ class GlobalRateLimiter:
             )
 
     def pause_for(self, seconds: float) -> None:
-        """真全域暫停：推進所有執行緒共享的下一次允許時間，避免單執行緒休眠、他執行緒照打。"""
+        """真全域暫停：將共享的下一次允許時間推至至少 now + seconds，避免多執行緒同時觸發冷卻而無限疊加。"""
         if seconds <= 0:
             return
         with self._lock:
             now = self._monotonic()
-            self._next_allowed = max(now, self._next_allowed) + seconds
+            self._next_allowed = max(self._next_allowed, now + seconds)
 
 
 class CircuitBreaker:
@@ -221,8 +233,10 @@ class CircuitBreaker:
         soft_trip_threshold: int = 25,
         probe_size: int = 12,
         probe_fail_ratio: float = 0.60,
+        probe_early_abort: bool = False,
         window_size: int = 20,
         window_fail_ratio: float = 0.65,
+        verified_good_successes: int = 25,
         cooldown_min_seconds: float = 20.0,
         cooldown_max_seconds: float = 35.0,
         sleep_fn: Callable[[float], None] = time.sleep,
@@ -235,8 +249,10 @@ class CircuitBreaker:
         self._soft_trip_threshold = max(self._soft_cooldown_after + 1, soft_trip_threshold)
         self._probe_size = max(0, probe_size)
         self._probe_fail_ratio = probe_fail_ratio
+        self._probe_early_abort = probe_early_abort
         self._window_size = max(1, window_size)
         self._window_fail_ratio = window_fail_ratio
+        self._verified_good_successes = max(1, verified_good_successes)
         self._cooldown_min = cooldown_min_seconds
         self._cooldown_max = cooldown_max_seconds
         self._sleep = sleep_fn
@@ -248,7 +264,8 @@ class CircuitBreaker:
         self._consecutive_soft_errors = 0
         self._total_soft_errors = 0
         self._total_outcomes = 0
-        self._recent_outcomes: deque[bool] = deque(maxlen=self._window_size)
+        self._total_successes = 0
+        self._recent_outcomes: deque[bool] = deque(maxlen=max(self._window_size, self._probe_size))
         self._tripped = False
         self._trip_reason = ""
 
@@ -273,21 +290,40 @@ class CircuitBreaker:
             return self._total_soft_errors
 
     def _check_window_trip_locked(self) -> bool:
-        """在鎖內檢核冷啟動探針與滑動視窗失敗率，迅速識別髒 IP 避免龜速空磨。"""
+        """在鎖內檢核冷啟動探針（含確定必敗早停）與滑動視窗失敗率（對已驗證好 IP 放寬容忍度）。"""
         n = len(self._recent_outcomes)
         fails = sum(1 for failed in self._recent_outcomes if failed)
-        if self._probe_size > 0 and self._total_outcomes == self._probe_size:
-            ratio = fails / self._probe_size
-            if ratio >= self._probe_fail_ratio:
+        if self._probe_size > 0 and self._total_outcomes <= self._probe_size:
+            probe_fail_limit = math.ceil(self._probe_size * self._probe_fail_ratio)
+            if self._probe_early_abort and fails >= probe_fail_limit:
                 self._tripped = True
-                self._trip_reason = f"冷啟動探針失敗率過高 ({fails}/{self._probe_size} = {ratio * 100:.0f}%)"
-                logger.error("觸發冷啟動探針秒棄髒 IP：%s，中止剩餘查詢交由新 IP 補抓！", self._trip_reason)
+                self._trip_reason = (
+                    f"冷啟動探針提前確認髒 IP ({fails}/{self._total_outcomes} 失敗，已達 {probe_fail_limit}/{self._probe_size} 門檻)"
+                )
+                logger.error("觸發冷啟動探針早停秒棄髒 IP：%s，中止剩餘查詢交由新 IP 補抓！", self._trip_reason)
                 return True
+            if self._total_outcomes == self._probe_size:
+                ratio = fails / self._probe_size
+                if ratio >= self._probe_fail_ratio:
+                    self._tripped = True
+                    self._trip_reason = f"冷啟動探針失敗率過高 ({fails}/{self._probe_size} = {ratio * 100:.0f}%)"
+                    logger.error("觸發冷啟動探針秒棄髒 IP：%s，中止剩餘查詢交由新 IP 補抓！", self._trip_reason)
+                    return True
         if n >= self._window_size:
-            ratio = fails / n
-            if ratio >= self._window_fail_ratio:
+            recent_window = list(self._recent_outcomes)[-self._window_size :]
+            win_fails = sum(1 for failed in recent_window if failed)
+            ratio = win_fails / self._window_size
+            # 若此 IP 已穩定成功達標（證明非開局髒 IP），適度放寬容忍度避免因短暫波動誤殺好 IP
+            effective_ratio = (
+                min(0.80, self._window_fail_ratio + 0.10)
+                if self._total_successes >= self._verified_good_successes
+                else self._window_fail_ratio
+            )
+            if ratio >= effective_ratio:
                 self._tripped = True
-                self._trip_reason = f"滑動視窗失敗率過高 ({fails}/{n} = {ratio * 100:.0f}%)"
+                self._trip_reason = (
+                    f"滑動視窗失敗率過高 ({win_fails}/{self._window_size} = {ratio * 100:.0f}%)"
+                )
                 logger.error("觸發滑動視窗熔斷秒棄髒 IP：%s，中止剩餘查詢交由新 IP 補抓！", self._trip_reason)
                 return True
         return False
@@ -297,6 +333,7 @@ class CircuitBreaker:
             self._consecutive_blocks = 0
             self._consecutive_soft_errors = 0
             self._total_outcomes += 1
+            self._total_successes += 1
             self._recent_outcomes.append(False)
 
     def record_soft_throttle(self) -> str:
@@ -426,19 +463,24 @@ def _extract_price(item: list) -> int | None:
 
 
 def _extract_ds1_payload(raw_text: str) -> tuple[list[Any] | None, bool]:
-    """以 JSONDecoder.raw_decode 穩健擷取 data JSON 陣列，並區分 (payload, is_error_status)。"""
+    """以 JSONDecoder.raw_decode(pos) 零複製擷取 data JSON 陣列，並區分 (payload, is_error_status)。"""
     marker_idx = raw_text.find("data:")
     if marker_idx == -1:
         return None, False
-    after_data = raw_text[marker_idx + len("data:") :].lstrip()
-    if not after_data:
+    pos = marker_idx + len("data:")
+    text_len = len(raw_text)
+    while pos < text_len and raw_text[pos].isspace():
+        pos += 1
+    if pos >= text_len:
         return None, False
-    if after_data.startswith("errorHasStatus"):
+    if raw_text.startswith("errorHasStatus", pos):
         return None, True
     decoder = json.JSONDecoder()
-    payload, end_pos = decoder.raw_decode(after_data)
-    tail = after_data[end_pos:]
-    if "errorHasStatus: true" in tail or "errorHasStatus:true" in tail:
+    payload, end_pos = decoder.raw_decode(raw_text, pos)
+    if (
+        raw_text.find("errorHasStatus: true", end_pos) != -1
+        or raw_text.find("errorHasStatus:true", end_pos) != -1
+    ):
         return None, True
     return (payload if isinstance(payload, list) else None), False
 
@@ -727,6 +769,7 @@ class GoogleFlightsFetcher:
         fetch_html_fn: Callable[[Any], str] | None = None,
         retry_transient_data: bool = True,
         warmup_session: bool = True,
+        proxy_url: str | None = None,
     ) -> None:
         self.config = config
         self._sleep = sleep_fn
@@ -738,6 +781,7 @@ class GoogleFlightsFetcher:
         self._circuit_breaker = circuit_breaker or CircuitBreaker(
             cooldown_after_blocks=config.scanner.cooldown_after_blocks,
             trip_threshold=config.scanner.circuit_breaker_threshold,
+            probe_early_abort=(not retry_transient_data),
             sleep_fn=sleep_fn,
             on_cooldown=lambda: self._rate_limiter.slow_down(0.5),
             on_pause=self._rate_limiter.pause_for,
@@ -745,23 +789,48 @@ class GoogleFlightsFetcher:
         self._custom_fetch_html = fetch_html_fn
         self._retry_transient_data = retry_transient_data
         self._warmup_session = warmup_session
+        env_proxy = os.getenv("FLIGHTS_PROXY", "").strip()
+        self._proxy_url = (proxy_url if proxy_url is not None else env_proxy) or None
         self._thread_local = threading.local()
+        self._epoch_lock = threading.Lock()
+        self._client_epoch = 0
 
     @property
     def circuit_breaker(self) -> CircuitBreaker:
         return self._circuit_breaker
 
+    def _invalidate_all_clients(self) -> None:
+        """遞增全域 Client epoch，讓所有 worker 執行緒於下次查詢自動重建乾淨 Session。"""
+        with self._epoch_lock:
+            self._client_epoch += 1
+        self._reset_thread_client()
+
     def _get_thread_client(self) -> Any:
-        # 長 Session 保留合法 Cookie（避免每 20 次硬切或誤刪 Cookie 誘發 /sgsync），僅於真正 403/429//sgsync 時重建
+        # 長 Session 保留合法 Cookie（避免每 20 次硬切或誤刪 Cookie 誘發 /sgsync），僅於真正 403/429//sgsync 或全域冷卻時重建
+        with self._epoch_lock:
+            current_epoch = self._client_epoch
         client = getattr(self._thread_local, "client", None)
+        client_epoch = getattr(self._thread_local, "client_epoch", -1)
+        if client is not None and client_epoch != current_epoch:
+            self._reset_thread_client()
+            client = None
         if client is None and _PRIMP_CLIENT_CLS is not None:
-            client = _PRIMP_CLIENT_CLS(
-                impersonate="chrome_145",
-                impersonate_os="macos",
-                referer=True,
-                cookie_store=True,
-                timeout=self.config.scanner.request_timeout_seconds,
-            )
+            impersonate, impersonate_os = random.choice(_BROWSER_PROFILES)
+            client_kwargs: dict[str, Any] = {
+                "impersonate": impersonate,
+                "impersonate_os": impersonate_os,
+                "referer": True,
+                "cookie_store": True,
+                "timeout": self.config.scanner.request_timeout_seconds,
+            }
+            if self._proxy_url:
+                client_kwargs["proxy"] = self._proxy_url
+            try:
+                client = _PRIMP_CLIENT_CLS(**client_kwargs)
+            except Exception:  # noqa: BLE001
+                client_kwargs.pop("impersonate", None)
+                client_kwargs.pop("impersonate_os", None)
+                client = _PRIMP_CLIENT_CLS(**client_kwargs)
             if self._warmup_session and self._custom_fetch_html is None:
                 try:
                     client.get(
@@ -772,11 +841,21 @@ class GoogleFlightsFetcher:
                 except Exception:  # noqa: BLE001
                     pass
             self._thread_local.client = client
+            self._thread_local.client_epoch = current_epoch
         return client
 
     def _reset_thread_client(self) -> None:
-        if hasattr(self._thread_local, "client"):
+        client = getattr(self._thread_local, "client", None)
+        if client is not None:
+            close_fn = getattr(client, "close", None)
+            if callable(close_fn):
+                try:
+                    close_fn()
+                except Exception:  # noqa: BLE001
+                    pass
             delattr(self._thread_local, "client")
+        if hasattr(self._thread_local, "client_epoch"):
+            delattr(self._thread_local, "client_epoch")
 
     def _default_fetch_html(self, query: Any) -> str:
         client = self._get_thread_client()
@@ -938,7 +1017,7 @@ class GoogleFlightsFetcher:
             if soft_action == "tripped":
                 return FetchResult(offers=[], status="circuit_open", error_message=str(last_err or ""))
             if soft_action == "cooldown":
-                self._reset_thread_client()
+                self._invalidate_all_clients()
 
         logger.error(
             "放棄查詢 (%s->%s %s~%s)，最後錯誤：%s",

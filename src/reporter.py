@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import csv
+import io
 import json
 import os
 import tempfile
@@ -69,11 +70,26 @@ def _safe_json_for_script(obj: Any) -> str:
 
 
 def _sanitize_url(url: str) -> str:
-    """僅允許 http:// 或 https:// 協定，阻擋 javascript: / data: 注入。"""
+    """僅允許 http:// 或 https:// 協定且具合法主機，阻擋 javascript: / data: 與控制字元注入。"""
     cleaned = (url or "").strip()
-    if cleaned.startswith(("https://", "http://")):
+    if not cleaned or any(ch in cleaned for ch in ("\r", "\n", "\x00")):
+        return "#"
+    parsed = urlparse(cleaned)
+    if parsed.scheme.lower() in ("http", "https") and parsed.netloc:
         return cleaned
     return "#"
+
+
+_CSV_FORMULA_PREFIXES = ("=", "+", "-", "@", "\t", "\r")
+
+
+def _sanitize_csv_cell(val: Any) -> Any:
+    """防範 Excel CSV Formula Injection（僅處理字串型別，保留數值負號不誤傷）。"""
+    if isinstance(val, str):
+        stripped = val.lstrip(" ")
+        if stripped and stripped[0] in _CSV_FORMULA_PREFIXES:
+            return "'" + val
+    return val
 
 
 def _extract_google_tfs_or_url(url: str) -> str:
@@ -1129,18 +1145,22 @@ details.threshold-drawer .table-scroll { overflow-x: auto; }
       const dep = t[3] || "";
       const ret = t[4] || "";
       const directOnly = Boolean(flags & 64);
+      const destCity = t[2] || "";
+      const holidayLabel = t[7] || "";
+      const destHolidays = t[9] || [];
       return {
         deal_key: `${origin}|${dest}|${dep}|${ret}|${airlineName}`,
         origin,
         dest,
-        dest_city_name: t[2] || "",
+        dest_city_name: destCity,
         depart_date: dep,
         return_date: ret,
         total_days: t[5] || 0,
         trip_category: t[6] || "weekday",
-        holiday_label: t[7] || "",
+        holiday_label: holidayLabel,
         pto_days: t[8] || 0,
-        dest_holidays: t[9] || [],
+        dest_holidays: destHolidays,
+        search_hay: `${destCity} ${origin} ${dest} ${airlineName} ${dep} ${ret} ${holidayLabel} ${destHolidays.join(" ")}`.toLowerCase(),
         booking_url: buildGoogleUrl(t[10]),
         skyscanner_url: buildSkyscannerUrl(origin, dest, dep, ret, directOnly),
         tripcom_url: buildTripcomUrl(origin, dest, dep, ret, directOnly),
@@ -1170,6 +1190,8 @@ details.threshold-drawer .table-scroll { overflow-x: auto; }
         google_note: r[17] || ""
       };
     });
+
+    const VALID_DEAL_KEYS = new Set(OFFERS.map((o) => o.deal_key));
 
     let starredSet = new Set();
     try {
@@ -1205,10 +1227,15 @@ details.threshold-drawer .table-scroll { overflow-x: auto; }
     const fmtDollar = (n) => n != null ? "$" + Number(n).toLocaleString("zh-TW") : "";
     const fmtDuration = (m) => m > 0 ? `${Math.floor(m / 60)}h${String(m % 60).padStart(2, "0")}m` : "";
 
+    const _shortDateCache = new Map();
     function shortDate(iso) {
+      let cached = _shortDateCache.get(iso);
+      if (cached !== undefined) return cached;
       const [y, m, d] = iso.split("-").map(Number);
       const dt = new Date(y, m - 1, d);
-      return `${String(m).padStart(2, "0")}/${String(d).padStart(2, "0")}(${WEEKDAYS[dt.getDay()]})`;
+      cached = `${String(m).padStart(2, "0")}/${String(d).padStart(2, "0")}(${WEEKDAYS[dt.getDay()]})`;
+      _shortDateCache.set(iso, cached);
+      return cached;
     }
 
     const TIER_RANK = { S: 0, A: 1, B: 2, none: 3 };
@@ -1237,8 +1264,14 @@ details.threshold-drawer .table-scroll { overflow-x: auto; }
       };
     }
 
+    let _cachedBasePool = null;
+    let _cachedPoolKey = "";
     function getBasePool() {
-      return OFFERS.filter((o) => !state.excludeRedEye || !o.is_red_eye).map(evalRow);
+      const key = `${state.includeBaggage ? 1 : 0}|${state.excludeRedEye ? 1 : 0}`;
+      if (_cachedBasePool !== null && _cachedPoolKey === key) return _cachedBasePool;
+      _cachedPoolKey = key;
+      _cachedBasePool = OFFERS.filter((o) => !state.excludeRedEye || !o.is_red_eye).map(evalRow);
+      return _cachedBasePool;
     }
 
     /* Hero Toggles */
@@ -1469,16 +1502,25 @@ details.threshold-drawer .table-scroll { overflow-x: auto; }
       }
     }
 
-    function bindInput(id, key) {
+    function bindInput(id, key, debounceMs = 0) {
       const el = document.getElementById(id);
-      el.addEventListener(el.tagName === "INPUT" ? "input" : "change", () => {
+      let timer = null;
+      const apply = () => {
         state[key] = el.value.trim();
         state.page = 1;
         updateMoreFiltersBadge();
         renderTableSection(getBasePool());
+      };
+      el.addEventListener(el.tagName === "INPUT" ? "input" : "change", () => {
+        if (debounceMs > 0) {
+          clearTimeout(timer);
+          timer = setTimeout(apply, debounceMs);
+        } else {
+          apply();
+        }
       });
     }
-    bindInput("f-search", "search");
+    bindInput("f-search", "search", 150);
     bindInput("f-airline", "airline");
     bindInput("f-carrier", "carrier");
     bindInput("f-origin", "origin");
@@ -1529,9 +1571,8 @@ details.threshold-drawer .table-scroll { overflow-x: auto; }
     }
 
     function updateStarCount() {
-      const valid = new Set(OFFERS.map((o) => o.deal_key));
       let n = 0;
-      starredSet.forEach((k) => { if (valid.has(k)) n++; });
+      starredSet.forEach((k) => { if (VALID_DEAL_KEYS.has(k)) n++; });
       document.getElementById("star-count").textContent = String(n);
     }
     function toggleStar(key) {
@@ -1562,10 +1603,7 @@ details.threshold-drawer .table-scroll { overflow-x: auto; }
         if (state.origin && o.origin !== state.origin) return false;
         if (state.tierFilter === "S" && ev.tier !== "S") return false;
         if (state.tierFilter === "SA" && ev.tier !== "S" && ev.tier !== "A") return false;
-        if (kw) {
-          const hay = `${o.dest_city_name} ${o.origin} ${o.dest} ${o.airline_name} ${o.depart_date} ${o.return_date} ${o.holiday_label} ${o.dest_holidays.join(" ")}`.toLowerCase();
-          if (!hay.includes(kw)) return false;
-        }
+        if (kw && !o.search_hay.includes(kw)) return false;
         return true;
       });
 
@@ -1699,21 +1737,27 @@ details.threshold-drawer .table-scroll { overflow-x: auto; }
 
       const tbody = document.getElementById("offers-tbody");
       tbody.innerHTML = htmlParts.join("");
-      tbody.querySelectorAll(".star-btn").forEach((b) => b.addEventListener("click", () => toggleStar(b.dataset.star)));
-      tbody.querySelectorAll(".expand-btn").forEach((b) => {
-        b.addEventListener("click", () => {
-          const gk = b.dataset.group;
-          if (expandedGroups.has(gk)) expandedGroups.delete(gk);
-          else expandedGroups.add(gk);
-          renderTableSection(getBasePool());
-        });
-      });
 
       document.getElementById("pager-info").textContent =
         totalUnits === 0 ? "" : `第 ${state.page} / ${totalPages} 頁 (${totalUnits} 列)`;
       document.getElementById("prev-page").disabled = state.page <= 1;
       document.getElementById("next-page").disabled = state.page >= totalPages;
     }
+
+    document.getElementById("offers-tbody").addEventListener("click", (evt) => {
+      const starBtn = evt.target.closest(".star-btn");
+      if (starBtn) {
+        toggleStar(starBtn.dataset.star);
+        return;
+      }
+      const expandBtn = evt.target.closest(".expand-btn");
+      if (expandBtn) {
+        const gk = expandBtn.dataset.group;
+        if (expandedGroups.has(gk)) expandedGroups.delete(gk);
+        else expandedGroups.add(gk);
+        renderTableSection(getBasePool());
+      }
+    });
 
     document.getElementById("prev-page").addEventListener("click", () => { if (state.page > 1) { state.page--; renderTableSection(getBasePool()); } });
     document.getElementById("next-page").addEventListener("click", () => { state.page++; renderTableSection(getBasePool()); });
@@ -1740,14 +1784,26 @@ details.threshold-drawer .table-scroll { overflow-x: auto; }
       const cityItems = pool.filter((e) => e.o.dest_city_name === state.chartCity);
       if (!cityItems.length) { svg.innerHTML = ""; summaryEl.textContent = ""; return; }
 
-      const dates = Array.from(new Set(cityItems.map((e) => e.o.depart_date))).sort();
+      // 單趟 O(N) 聚合每日最低價與連假標記，消除 O(D*N) 巢狀 filter/sort
+      const byDate = new Map();
+      cityItems.forEach((ev) => {
+        const d = ev.o.depart_date;
+        let rec = byDate.get(d);
+        if (!rec) {
+          rec = { lcc: null, fsc: null, isHoliday: false };
+          byDate.set(d, rec);
+        }
+        if (ev.o.trip_category === "holiday") rec.isHoliday = true;
+        if (ev.o.carrier_type === "lcc" && (!rec.lcc || ev.price < rec.lcc.price)) rec.lcc = ev;
+        else if (ev.o.carrier_type === "fsc" && (!rec.fsc || ev.price < rec.fsc.price)) rec.fsc = ev;
+      });
+
+      const dates = Array.from(byDate.keys()).sort();
       const lccPts = [], fscPts = [], allP = [];
       dates.forEach((d, idx) => {
-        const day = cityItems.filter((e) => e.o.depart_date === d);
-        const lcc = day.filter((e) => e.o.carrier_type === "lcc").sort((a, b) => a.price - b.price)[0];
-        const fsc = day.filter((e) => e.o.carrier_type === "fsc").sort((a, b) => a.price - b.price)[0];
-        if (lcc) { lccPts.push({ idx, ev: lcc }); allP.push(lcc.price); }
-        if (fsc) { fscPts.push({ idx, ev: fsc }); allP.push(fsc.price); }
+        const rec = byDate.get(d);
+        if (rec.lcc) { lccPts.push({ idx, ev: rec.lcc }); allP.push(rec.lcc.price); }
+        if (rec.fsc) { fscPts.push({ idx, ev: rec.fsc }); allP.push(rec.fsc.price); }
       });
 
       const minP = Math.floor((Math.min(...allP) * 0.9) / 500) * 500;
@@ -1760,7 +1816,7 @@ details.threshold-drawer .table-scroll { overflow-x: auto; }
 
       let html = "";
       dates.forEach((d, idx) => {
-        if (cityItems.some((e) => e.o.depart_date === d && e.o.trip_category === "holiday")) {
+        if (byDate.get(d).isHoliday) {
           const cx = xOf(idx), bw = Math.max(16, plotW / Math.max(dates.length, 12));
           html += `<rect x="${(cx - bw / 2).toFixed(1)}" y="${padT}" width="${bw.toFixed(1)}" height="${plotH}" fill="var(--color-well-hol)"/>`;
         }
@@ -2037,34 +2093,35 @@ def generate_reports(
         _, slot_label, _ = classify_departure_slot(item.offer.depart_time)
         csv_lines.append(
             [
-                "是" if item.is_deal else "否",
-                item.offer.origin,
-                item.offer.dest,
-                item.offer.dest_city_name,
-                item.offer.airline_name,
-                item.offer.airline_code,
-                item.carrier_type_zh,
-                item.offer.depart_date.isoformat(),
-                item.offer.return_date.isoformat(),
-                item.calendar_info.total_days,
-                item.calendar_info.trip_category_zh,
-                item.calendar_info.holiday_label,
-                item.calendar_info.pto_days,
-                item.offer.depart_time,
-                item.offer.arrival_time,
-                slot_label,
-                item.offer.duration_minutes,
-                item.offer.price,
-                item.effective_price or item.offer.price,
-                item.threshold_price,
-                item.savings_vs_threshold,
-                round(item.avg_price_30d) if item.avg_price_30d else "",
-                "、".join(item.calendar_info.dest_holidays),
-                _sanitize_url(item.offer.booking_url),
+                _sanitize_csv_cell(v)
+                for v in (
+                    "是" if item.is_deal else "否",
+                    item.offer.origin,
+                    item.offer.dest,
+                    item.offer.dest_city_name,
+                    item.offer.airline_name,
+                    item.offer.airline_code,
+                    item.carrier_type_zh,
+                    item.offer.depart_date.isoformat(),
+                    item.offer.return_date.isoformat(),
+                    item.calendar_info.total_days,
+                    item.calendar_info.trip_category_zh,
+                    item.calendar_info.holiday_label,
+                    item.calendar_info.pto_days,
+                    item.offer.depart_time,
+                    item.offer.arrival_time,
+                    slot_label,
+                    item.offer.duration_minutes,
+                    item.offer.price,
+                    item.effective_price or item.offer.price,
+                    item.threshold_price,
+                    item.savings_vs_threshold,
+                    round(item.avg_price_30d) if item.avg_price_30d else "",
+                    "、".join(item.calendar_info.dest_holidays),
+                    _sanitize_url(item.offer.booking_url),
+                )
             ]
         )
-
-    import io
 
     csv_buf = io.StringIO()
     writer = csv.writer(csv_buf)

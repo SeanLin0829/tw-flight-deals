@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+import re
 import smtplib
 import time
 from collections import defaultdict
@@ -13,6 +14,7 @@ from email.mime.multipart import MIMEMultipart
 from email.mime.text import MIMEText
 from pathlib import Path
 from typing import Callable
+from urllib.parse import urlparse
 
 from jinja2 import Environment, select_autoescape
 
@@ -27,9 +29,20 @@ _WEEKDAYS_ZH = ("一", "二", "三", "四", "五", "六", "日")
 _MAX_EMAIL_HTML_BYTES = 92_000  # 低於 Gmail 102KB 截斷線
 
 
+_EMAIL_ADDR_RE = re.compile(r"[\w.+-]+@[\w.-]+\.[A-Za-z]{2,}")
+
+
+def _mask_emails(text: str) -> str:
+    """遮罩錯誤日誌中的 Email 地址，避免於 Public Repo 執行日誌外洩個人信箱。"""
+    return _EMAIL_ADDR_RE.sub("***@***", text)
+
+
 def _sanitize_url(url: str) -> str:
     cleaned = (url or "").strip()
-    if cleaned.startswith(("https://", "http://")):
+    if not cleaned or any(ch in cleaned for ch in ("\r", "\n", "\x00")):
+        return "#"
+    parsed = urlparse(cleaned)
+    if parsed.scheme.lower() in ("http", "https") and parsed.netloc:
         return cleaned
     return "#"
 
@@ -496,10 +509,9 @@ def _format_history_status(
     return f"私人歷史庫已上線：累計追蹤 {history_days} 天 · {total_snapshots:,} 筆歷史報價"
 
 
-def render_deal_email_html(
+def _render_deal_email_html_with_count(
     deals: list[EvaluatedOffer],
     sent_at: datetime | None = None,
-    total_deals_count: int | None = None,
     *,
     baggage_fee: int = 2200,
     max_pto_days: int = 3,
@@ -509,9 +521,8 @@ def render_deal_email_html(
     history_min_days: int = 7,
     has_attachment: bool = False,
     report_web_url: str = "",
-) -> str:
-    """渲染 Hallmark Dusk 風格一致化的響應式必搶快報 HTML（內建 92KB Gmail 防截斷保護）。"""
-    _ = total_deals_count
+) -> tuple[str, int]:
+    """渲染 Hallmark Dusk 風格必搶快報 HTML 並回傳 (html, 實際保留卡片數) 以防 92KB 截斷不同步。"""
     web_url = _sanitize_url(report_web_url) if report_web_url else ""
     if web_url == "#":
         web_url = ""
@@ -538,8 +549,39 @@ def render_deal_email_html(
             report_web_url=web_url,
         )
         if len(rendered.encode("utf-8")) <= _MAX_EMAIL_HTML_BYTES or len(cards) <= 1:
-            return rendered
+            return rendered, len(cards)
         cards.pop()
+
+
+def render_deal_email_html(
+    deals: list[EvaluatedOffer],
+    sent_at: datetime | None = None,
+    total_deals_count: int | None = None,
+    *,
+    baggage_fee: int = 2200,
+    max_pto_days: int = 3,
+    exclude_redeye: bool = True,
+    history_days: int = 0,
+    total_snapshots: int = 0,
+    history_min_days: int = 7,
+    has_attachment: bool = False,
+    report_web_url: str = "",
+) -> str:
+    """渲染 Hallmark Dusk 風格一致化的響應式必搶快報 HTML（內建 92KB Gmail 防截斷保護）。"""
+    _ = total_deals_count
+    rendered, _ = _render_deal_email_html_with_count(
+        deals,
+        sent_at=sent_at,
+        baggage_fee=baggage_fee,
+        max_pto_days=max_pto_days,
+        exclude_redeye=exclude_redeye,
+        history_days=history_days,
+        total_snapshots=total_snapshots,
+        history_min_days=history_min_days,
+        has_attachment=has_attachment,
+        report_web_url=report_web_url,
+    )
+    return rendered
 
 
 def render_daily_digest_email_html(
@@ -617,16 +659,7 @@ def send_deal_alert_email(
 
     attach_path, attach_name = _resolve_html_attachment(config, html_report_path)
     baggage_fee = config.general.lcc_baggage_estimate_twd
-    lead = featured[0]
-    lead_eff = _effective_price(lead, baggage_fee)
-    lead_note = "(贏廉航)" if (lead.fsc_inversion_bare_diff > 0 or lead.fsc_inversion_diff >= 1000) else ""
-    subject = (
-        f"{config.alerts.email_subject_prefix} "
-        f"{lead.offer.dest_city_name}{lead.offer.airline_name} ${lead_eff:,}{lead_note}"
-        f" 等{len(featured)}筆｜請≤{config.alerts.email_max_pto_days}天"
-    ).strip()
-
-    html_body = render_deal_email_html(
+    html_body, kept_count = _render_deal_email_html_with_count(
         featured,
         baggage_fee=baggage_fee,
         max_pto_days=config.alerts.email_max_pto_days,
@@ -637,6 +670,16 @@ def send_deal_alert_email(
         has_attachment=attach_path is not None,
         report_web_url=config.alerts.report_web_url,
     )
+    featured = featured[:kept_count]
+
+    lead = featured[0]
+    lead_eff = _effective_price(lead, baggage_fee)
+    lead_note = "(贏廉航)" if (lead.fsc_inversion_bare_diff > 0 or lead.fsc_inversion_diff >= 1000) else ""
+    subject = (
+        f"{config.alerts.email_subject_prefix} "
+        f"{lead.offer.dest_city_name}{lead.offer.airline_name} ${lead_eff:,}{lead_note}"
+        f" 等{len(featured)}筆｜請≤{config.alerts.email_max_pto_days}天"
+    ).strip()
 
     plain_lines = [
         f"台北出發日韓必搶機票精選 Top {len(featured)}（請假 ≤ {config.alerts.email_max_pto_days} 天）：",
@@ -823,7 +866,7 @@ def build_email_message(
     else:
         msg = alt_part
 
-    msg["Subject"] = subject
+    msg["Subject"] = re.sub(r"[\r\n]+", " ", subject).strip()
     msg["From"] = sender
     msg["To"] = ", ".join(recipients)
     return msg
@@ -874,8 +917,8 @@ def _send_smtp(
             return True
         except Exception as exc:  # noqa: BLE001
             last_exc = exc
-            logger.warning("SMTP 寄信失敗（第 %d/%d 次）：%s", attempt + 1, max_retries + 1, exc)
+            logger.warning("SMTP 寄信失敗（第 %d/%d 次）：%s", attempt + 1, max_retries + 1, _mask_emails(str(exc)))
             if attempt < max_retries:
                 sleep_fn(2.0 * (2**attempt))
 
-    raise RuntimeError(f"SMTP 寄信重試後仍失敗：{last_exc}") from last_exc
+    raise RuntimeError(f"SMTP 寄信重試後仍失敗：{_mask_emails(str(last_exc))}") from last_exc

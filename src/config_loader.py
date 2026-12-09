@@ -163,13 +163,18 @@ class AppConfig:
     alerts: AlertsConfig
     paths: PathsConfig
     email: EmailCredentials
+    _dest_lookup: dict[str, DestinationConfig] = field(init=False, repr=False, compare=False)
+
+    def __post_init__(self) -> None:
+        lookup: dict[str, DestinationConfig] = {}
+        for dest in self.destinations:
+            lookup[dest.code.upper()] = dest
+            for airport in dest.airports:
+                lookup.setdefault(airport.upper(), dest)
+        object.__setattr__(self, "_dest_lookup", lookup)
 
     def get_destination_by_code(self, code: str) -> DestinationConfig | None:
-        code_upper = code.upper()
-        for dest in self.destinations:
-            if dest.code.upper() == code_upper or code_upper in [a.upper() for a in dest.airports]:
-                return dest
-        return None
+        return self._dest_lookup.get(code.upper())
 
 
 def _build_route_pairs(dest_raw: dict[str, Any], default_origins: list[str]) -> list[RoutePair]:
