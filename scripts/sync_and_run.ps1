@@ -1,7 +1,7 @@
 ﻿<#
 .SYNOPSIS
     本機一鍵執行台北飛日韓機票掃描，自動同步資料庫至 GitHub Release 與更新 GitHub Pages 線上看板，
-    並支援無人值守（BIOS 定時開機且無人登入桌面）時於完成後自動安全關機。
+    並支援無人值守（BIOS 定時開機免密碼自動進桌面後，若連續閒置未操作）時自動安全關機。
 .DESCRIPTION
     流程：
       1. 檢查 GitHub CLI (gh) 登入狀態，同步最新程式碼與 db-snapshot 雲端資料庫。
@@ -9,15 +9,17 @@
       3. 上傳最新 data/flight_prices.db 至 Release (db-snapshot)。
       4. 若本次有更新 reports/latest.html（通過覆蓋率門檻），上傳 latest.html 並觸發 publish-pages.yml
          於約 15~25 秒內完成 GitHub Pages 線上看板部署（零 Git commit 膨脹）。
-      5. 若指定 -ShutdownIfUnattended，結束前進行雙重安全偵測：
-         - 僅當系統無任何已登入之互動桌面工作階段（無 explorer.exe 且無 Active 使用者）時，
-           才倒數 ShutdownDelaySeconds 秒安全關機。
-         - 若您當時已登入使用電腦，絕對不會觸發關機。
+      5. 若指定 -ShutdownIfUnattended，結束前進行智慧無人偵測：
+         - 偵測鍵盤／滑鼠閒置時間（GetLastInputInfo）：若閒置未滿 IdleMinutes（預設 10 分鐘），
+           代表您正在使用電腦 → 完全不打擾、直接結束不關機。
+         - 若連續閒置已達 IdleMinutes（例如 BIOS 10:00 自動開機無人操作）：
+           跳出 60 秒置頂倒數提示視窗（您若剛好在看影片，點「取消」或動一下滑鼠鍵盤即可中止）；
+           若 60 秒內無人取消且持續閒置，即安全關機。
 .EXAMPLE
     # 標準全流程（手動執行，跑完不關機）
     powershell -ExecutionPolicy Bypass -File .\scripts\sync_and_run.ps1
 
-    # 排程無人值守模式（BIOS 定時開機後背景執行，無人登入時跑完自動關機）
+    # 排程無人值守模式（BIOS 10:00 開機 -> 10:05 跑完 -> 若超過 10 分鐘沒動鍵鼠就倒數 60 秒關機）
     powershell -ExecutionPolicy Bypass -File .\scripts\sync_and_run.ps1 -ShutdownIfUnattended
 
     # 安全測試無人偵測邏輯（不重掃、不真的關機）
@@ -31,6 +33,7 @@ param(
     [switch]$SkipDbSync,
     [switch]$NoWaitPages,
     [switch]$ShutdownIfUnattended,
+    [int]$IdleMinutes = 10,
     [int]$ShutdownDelaySeconds = 60,
     [switch]$DryRunShutdown,
     [string[]]$Cities = @()
@@ -62,67 +65,113 @@ try {
     Write-Warning "無法啟動 Transcript 紀錄：$($_.Exception.Message)"
 }
 
-function Test-InteractiveUserPresent {
+function Get-UserIdleSeconds {
     <#
     .SYNOPSIS
-        保守雙重防呆偵測目前是否有使用者已登入 Windows 互動桌面。
-        任一指標顯示有人登入、或偵測異常無法確認時，一律回傳 $true（安全優先，絕不誤關機）。
+        透過 Win32 GetLastInputInfo 取得目前互動桌面距離上次鍵盤／滑鼠操作之閒置秒數。
+        若查詢失敗則保守回傳 0（視為有人使用中，絕不誤關機）。
     #>
     try {
-        # 指標 1：是否正在執行 Windows 桌面殼層 explorer.exe（登入桌面必存在；BIOS 開機停在登入畫面則不存在）
-        $explorers = @(Get-Process -Name "explorer" -ErrorAction SilentlyContinue)
-        if ($explorers.Count -gt 0) {
-            Write-Host "[無人偵測] 偵測到 $($explorers.Count) 個 explorer.exe 桌面程序 -> 判定「有人使用中」。" -ForegroundColor Yellow
-            return $true
+        if (-not ("TWFlightUserInputHelper" -as [type])) {
+            Add-Type -TypeDefinition @'
+using System;
+using System.Runtime.InteropServices;
+public static class TWFlightUserInputHelper {
+    [StructLayout(LayoutKind.Sequential)]
+    struct LASTINPUTINFO {
+        public uint cbSize;
+        public uint dwTime;
+    }
+    [DllImport("user32.dll")]
+    static extern bool GetLastInputInfo(ref LASTINPUTINFO plii);
+    public static double GetIdleSeconds() {
+        LASTINPUTINFO lii = new LASTINPUTINFO();
+        lii.cbSize = (uint)Marshal.SizeOf(typeof(LASTINPUTINFO));
+        if (!GetLastInputInfo(ref lii)) return 0.0;
+        uint tick = unchecked((uint)Environment.TickCount);
+        uint diff = unchecked(tick - lii.dwTime);
+        return diff / 1000.0;
+    }
+}
+'@
         }
-
-        # 指標 2：Win32_ComputerSystem.UserName 檢查本機主控台是否有已登入帳號
-        $cs = Get-CimInstance -ClassName Win32_ComputerSystem -ErrorAction Stop
-        if (-not [string]::IsNullOrWhiteSpace($cs.UserName)) {
-            Write-Host "[無人偵測] 偵測到本機已登入帳號 ($($cs.UserName)) -> 判定「有人使用中」。" -ForegroundColor Yellow
-            return $true
-        }
-
-        # 指標 3：若系統有 quser.exe，額外確認無任何 Active／作用中工作階段（涵蓋遠端桌面）
-        $quserCmd = Get-Command "quser.exe" -ErrorAction SilentlyContinue
-        if ($quserCmd) {
-            $quserOut = (& $quserCmd.Source 2>&1 | Out-String)
-            if ($LASTEXITCODE -eq 0 -and ($quserOut -match "(?i)\bActive\b|作用中")) {
-                Write-Host "[無人偵測] quser 偵測到 Active 互動工作階段 -> 判定「有人使用中」。" -ForegroundColor Yellow
-                return $true
-            }
-        }
-
-        Write-Host "[無人偵測] 無桌面程序、無主控台登入帳號、無 Active 工作階段 -> 判定「無人值守」。" -ForegroundColor Cyan
-        return $false
+        return [TWFlightUserInputHelper]::GetIdleSeconds()
     } catch {
-        Write-Warning "[無人偵測] 狀態查詢發生例外（$($_.Exception.Message)），採保守策略判定「有人使用中」，取消關機。"
-        return $true
+        Write-Warning "[閒置偵測] 無法讀取鍵鼠閒置時間（$($_.Exception.Message)），保守視為有人使用中。"
+        return 0.0
     }
 }
 
 function Invoke-UnattendedShutdownIfSafe {
     param(
+        [int]$MinIdleMinutes = 10,
         [int]$DelaySeconds = 60,
         [switch]$DryRun
     )
     Write-Host "`n=== [關機守衛] 檢查是否符合無人值守自動關機條件 ===" -ForegroundColor Cyan
-    if (Test-InteractiveUserPresent) {
-        Write-Host "偵測到目前有使用者登入桌面，取消自動關機（不影響您使用電腦）。" -ForegroundColor Green
-        return
-    }
 
+    $safeIdleSec = [Math]::Max(60, $MinIdleMinutes * 60)
     $safeDelay = [Math]::Max(15, $DelaySeconds)
-    $msg = "台北日韓機票監控掃描與同步已完成，系統將於 $safeDelay 秒後自動關機（若您剛坐回電腦前，請執行 shutdown /a 取消）。"
-    if ($DryRun) {
-        Write-Host "[DryRunShutdown] 模擬觸發安全關機：shutdown.exe /s /t $safeDelay /c `"$msg`"" -ForegroundColor Magenta
+
+    # 1) 若系統根本無桌面程序（例如停在鎖定登入畫面），直接走倒數關機
+    $explorers = @(Get-Process -Name "explorer" -ErrorAction SilentlyContinue)
+    if ($explorers.Count -eq 0) {
+        Write-Host "[關機守衛] 無桌面程序（停在登入畫面）-> 判定無人值守。" -ForegroundColor Cyan
+        if ($DryRun) {
+            Write-Host "[DryRunShutdown] 模擬觸發安全關機：shutdown.exe /s /t $safeDelay" -ForegroundColor Magenta
+            return
+        }
+        & shutdown.exe /s /t $safeDelay /c "機票監控掃描與同步已完成，系統將於 $safeDelay 秒後自動關機。"
         return
     }
 
-    Write-Host "確認無人使用電腦，將於 $safeDelay 秒後自動關機..." -ForegroundColor Yellow
-    & shutdown.exe /s /t $safeDelay /c $msg
+    # 2) 免密碼自動登入桌面情境：檢查鍵盤／滑鼠連續閒置秒數
+    $idleSec = Get-UserIdleSeconds
+    $idleMin = [Math]::Round($idleSec / 60.0, 1)
+    Write-Host "[關機守衛] 偵測到目前鍵鼠閒置時間：$idleMin 分鐘（門檻：$MinIdleMinutes 分鐘）。" -ForegroundColor Cyan
+
+    if ($idleSec -lt $safeIdleSec) {
+        Write-Host "偵測到您近期有操作電腦（閒置 $idleMin 分鐘 < $MinIdleMinutes 分鐘），取消自動關機！" -ForegroundColor Green
+        return
+    }
+
+    if ($DryRun) {
+        Write-Host "[DryRunShutdown] 閒置已達門檻（$idleMin 分鐘），將彈出 $safeDelay 秒倒數提示視窗並於無人取消時關機。" -ForegroundColor Magenta
+        return
+    }
+
+    # 3) 最後一道防呆：跳出置頂倒數提示視窗（防止您剛好看影片沒動滑鼠被誤關）
+    Write-Host "鍵鼠已連續閒置 $idleMin 分鐘，顯示 $safeDelay 秒置頂倒數確認視窗（按「取消」或移動滑鼠即可中止）..." -ForegroundColor Yellow
+    $cancelled = $false
+    try {
+        $wshell = New-Object -ComObject WScript.Shell
+        $prompt = "台北飛日韓機票監控已完成掃描與雲端同步！`n`n偵測到您已超過 $MinIdleMinutes 分鐘未操作電腦，系統將於 $safeDelay 秒後自動關機。`n`n若您正在使用或看影片，請點選「取消」即可中止關機。"
+        # 1 = OK/Cancel, 48 = Exclamation icon, 4096 = SystemModal (最上層顯示)
+        $resp = $wshell.Popup($prompt, $safeDelay, "機票監控自動關機倒數", 1 + 48 + 4096)
+        # 回傳值：2 = 按下「取消」、-1 = 倒數逾時無人回應、1 = 按下「確定」
+        if ($resp -eq 2) {
+            $cancelled = $true
+            Write-Host "使用者點選了「取消」，已中止自動關機。" -ForegroundColor Green
+        }
+    } catch {
+        Write-Warning "無法顯示倒數視窗（$($_.Exception.Message)），改採 shutdown /t $safeDelay。"
+    }
+
+    if ($cancelled) {
+        return
+    }
+
+    # 二次複查：若倒數期間您動過滑鼠或鍵盤，立刻中止關機！
+    $idleAfter = Get-UserIdleSeconds
+    if ($idleAfter -lt $safeIdleSec) {
+        Write-Host "倒數期間偵測到鍵盤／滑鼠活動（閒置重設為 $([Math]::Round($idleAfter, 0)) 秒），已自動取消關機！" -ForegroundColor Green
+        return
+    }
+
+    Write-Host "確認無人使用電腦，立即執行安全關機..." -ForegroundColor Yellow
+    & shutdown.exe /s /t 10 /c "機票監控無人值守掃描已完成，將於 10 秒後關機（執行 shutdown /a 可取消）。"
     if ($LASTEXITCODE -ne 0) {
-        Write-Warning "shutdown.exe 回傳非零代碼：$LASTEXITCODE（請確認工作排程已勾選「以最高權限執行」）。"
+        Write-Warning "shutdown.exe 回傳非零代碼：$LASTEXITCODE。"
     }
 }
 
@@ -142,7 +191,7 @@ try {
     Write-Host "=== [1/4] 檢查 GitHub CLI 狀態與線上看板網址 ===" -ForegroundColor Cyan
     & $GhExe auth status | Out-Null
     if ($LASTEXITCODE -ne 0) {
-        throw "GitHub CLI 尚未登入，請先執行：& `"$GhExe`" auth login（若為背景排程執行，請確認排程以儲存密碼模式執行）。"
+        throw "GitHub CLI 尚未登入，請先執行：& `"$GhExe`" auth login"
     }
 
     $PagesUrl = (& $GhExe api "repos/{owner}/{repo}/pages" --jq ".html_url" 2>$null)
@@ -291,7 +340,7 @@ try {
     $ExitCode = 1
 } finally {
     if ($ShutdownIfUnattended) {
-        Invoke-UnattendedShutdownIfSafe -DelaySeconds $ShutdownDelaySeconds -DryRun:$DryRunShutdown
+        Invoke-UnattendedShutdownIfSafe -MinIdleMinutes $IdleMinutes -DelaySeconds $ShutdownDelaySeconds -DryRun:$DryRunShutdown
     }
     if ($TranscriptStarted) {
         try { Stop-Transcript | Out-Null } catch {}
