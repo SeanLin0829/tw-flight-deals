@@ -23,7 +23,7 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
-  # 階段一：Task 級輪詢 6 小分片多架構抓取（改用 ubuntu-24.04-arm 與 macos-latest 脫離最髒的 Azure x64 IP 池）
+  # 階段一：Task 級輪詢 6 小分片抓取（改用秒開機的 ARM64 與 x64 Linux 交錯，避免 macOS Runner 長時間排隊）
   scan-shards:
     runs-on: ${{ matrix.os }}
     timeout-minutes: 15
@@ -35,15 +35,15 @@ jobs:
           - shard: 0
             os: ubuntu-24.04-arm
           - shard: 1
-            os: macos-latest
+            os: ubuntu-latest
           - shard: 2
             os: ubuntu-24.04-arm
           - shard: 3
-            os: ubuntu-24.04-arm
+            os: ubuntu-latest
           - shard: 4
-            os: macos-latest
-          - shard: 5
             os: ubuntu-24.04-arm
+          - shard: 5
+            os: ubuntu-latest
     env:
       TZ: Asia/Taipei
       FLIGHTS_PROXY: ${{ secrets.FLIGHTS_PROXY }}
@@ -153,7 +153,7 @@ jobs:
           if [ ${#SHARD_FILES[@]} -eq 0 ]; then
             echo "No Round-1 shards found; skipping Round-2 backfill."
             echo "should_backfill=false" >> "$GITHUB_OUTPUT"
-            echo 'matrix_json=[{"idx":0,"os":"macos-latest"}]' >> "$GITHUB_OUTPUT"
+            echo 'matrix_json=[{"idx":0,"os":"ubuntu-24.04-arm"}]' >> "$GITHUB_OUTPUT"
             exit 0
           fi
           python main.py --prepare-backfill "${SHARD_FILES[@]}" --backfill-dir backfill --min-fail-ratio 0.03 --max-backfill-shards 6
@@ -164,7 +164,7 @@ jobs:
               p = json.load(fp)
           sb = "true" if p["should_backfill"] else "false"
           indices = p["matrix_indices"] or [0]
-          runners = ["macos-latest", "ubuntu-24.04-arm"]
+          runners = ["ubuntu-24.04-arm", "ubuntu-latest"]
           targets = [{"idx": idx, "os": runners[pos % len(runners)]} for pos, idx in enumerate(indices)]
           with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as f:
               f.write(f"should_backfill={sb}\n")
@@ -284,7 +284,7 @@ jobs:
           SHARD_FILES=(shards/*.json)
           if [ ${#SHARD_FILES[@]} -eq 0 ]; then
             echo "should_backfill=false" >> "$GITHUB_OUTPUT"
-            echo 'matrix_json=[{"idx":0,"os":"macos-latest"}]' >> "$GITHUB_OUTPUT"
+            echo 'matrix_json=[{"idx":0,"os":"ubuntu-24.04-arm"}]' >> "$GITHUB_OUTPUT"
             exit 0
           fi
           python main.py --prepare-backfill "${SHARD_FILES[@]}" --backfill-dir backfill-r3 --min-fail-ratio 0.15 --max-backfill-shards 4
@@ -295,8 +295,8 @@ jobs:
               p = json.load(fp)
           sb = "true" if p["should_backfill"] else "false"
           indices = p["matrix_indices"] or [0]
-          # 第三輪救援以非 Azure 的 macos-latest 為主力，搭配 ARM64 交叉分散
-          runners = ["macos-latest", "macos-latest", "ubuntu-24.04-arm", "macos-latest"]
+          # 第三輪救援改用秒開機的 ARM64 / x64 Linux 交替分散（避免 macOS Runner 排隊）
+          runners = ["ubuntu-24.04-arm", "ubuntu-latest"]
           targets = [{"idx": idx, "os": runners[pos % len(runners)]} for pos, idx in enumerate(indices)]
           with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as f:
               f.write(f"should_backfill={sb}\n")
