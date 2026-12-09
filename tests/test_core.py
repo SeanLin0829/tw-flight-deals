@@ -513,6 +513,12 @@ def test_email_top_deals_pto_cap_daily_digest_and_report_features(tmp_path: Path
     assert "tripcom_url" in content
     assert "skyscanner.com.tw/transport/flights/" in content
     assert "tw.trip.com/flights/showfarefirst" in content
+    assert "gsap.min.js" in content
+    assert "ScrollTrigger.min.js" in content
+    assert "gsap.matchMedia()" in content
+    assert "prefers-reduced-motion: reduce" in content
+    assert "scroll-progress" in content
+    assert "back-to-top" in content
 
     # 驗證多位收件人解析與 MIME 附件組裝（mixed + alternative + base64 HTML 報表附件）
     assert parse_recipients("a@example.com, b@example.com; c@example.com, a@example.com") == [

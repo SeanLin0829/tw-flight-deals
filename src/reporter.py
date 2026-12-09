@@ -153,7 +153,10 @@ _HTML_TEMPLATE = _JINJA_ENV.from_string(
   <title>台北飛日韓特價機票</title>
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link rel="preconnect" href="https://cdn.jsdelivr.net" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=Wix+Madefor+Display:wght@500;600;700&display=swap" rel="stylesheet" />
+  <script src="https://cdn.jsdelivr.net/npm/gsap@3.12.7/dist/gsap.min.js" defer></script>
+  <script src="https://cdn.jsdelivr.net/npm/gsap@3.12.7/dist/ScrollTrigger.min.js" defer></script>
   <style>
 /* Hallmark · shape: app screen · genre: modern-minimal · theme: Dusk (by request) · redesign: full
  * nav: embedded hero controls over golden-hour street photograph · signature: smoked-glass top-3 fare panel and 7-city atmospheric photo strip above bone-well ledger · states: full, empty, filtered · dusk: shore/periwinkle-apricot/glass
@@ -253,15 +256,57 @@ svg { display: block; }
   padding-inline: var(--gutter);
 }
 
+/* Top Scroll Progress Hairline */
+.scroll-progress {
+  position: fixed;
+  top: 0;
+  left: 0;
+  width: 100%;
+  height: 2px;
+  z-index: 900;
+  pointer-events: none;
+  background: linear-gradient(90deg, var(--color-accent-2) 0%, var(--color-accent) 62%, var(--color-accent-hi) 100%);
+  transform-origin: left center;
+  transform: scaleX(0);
+  will-change: transform;
+}
+
 /* Full-Bleed Golden Hour Hero */
 .dusk-hero {
   position: relative;
-  background-image:
-    linear-gradient(180deg, var(--hero-scrim-top) 0%, var(--hero-scrim-mid) 68%, var(--color-paper) 100%),
-    url("{{ hero_photo_url }}");
+  overflow: hidden;
+  background: var(--color-paper);
+  padding-block: var(--space-2xl) var(--space-xl);
+}
+.hero-backdrop,
+.hero-backdrop-alt {
+  position: absolute;
+  inset: -8% 0;
   background-size: cover;
   background-position: center 40%;
-  padding-block: var(--space-2xl) var(--space-xl);
+  pointer-events: none;
+  z-index: 0;
+  will-change: transform;
+}
+.hero-backdrop {
+  background-image: url("{{ hero_photo_url }}");
+}
+.hero-backdrop-alt {
+  opacity: 0;
+  visibility: hidden;
+}
+.hero-scrim {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  z-index: 1;
+  background:
+    radial-gradient(ellipse 75% 65% at 78% 35%, oklch(20% 0.03 274 / 0.16), transparent 72%),
+    linear-gradient(180deg, var(--hero-scrim-top) 0%, var(--hero-scrim-mid) 68%, var(--color-paper) 100%);
+}
+.dusk-hero > .wrap {
+  position: relative;
+  z-index: 2;
 }
 .hero-split {
   display: grid;
@@ -313,16 +358,39 @@ svg { display: block; }
 
 /* Smoked Glass Top-3 Panel */
 .glass-panel {
+  position: relative;
+  overflow: hidden;
   background: var(--glass);
   backdrop-filter: blur(22px);
   -webkit-backdrop-filter: blur(22px);
   border-radius: var(--radius-card);
   padding: var(--space-md) var(--space-lg);
   border: 1px solid var(--glass-border);
+  box-shadow: var(--shadow-glass);
   display: flex;
   flex-direction: column;
   gap: var(--space-sm);
   color: var(--color-ink);
+}
+.glass-spotlight {
+  position: absolute;
+  top: 0;
+  left: 0;
+  width: 360px;
+  height: 360px;
+  margin-left: -180px;
+  margin-top: -180px;
+  border-radius: 50%;
+  pointer-events: none;
+  z-index: 0;
+  opacity: 0;
+  background: radial-gradient(circle, oklch(85% 0.09 62 / 0.14) 0%, oklch(78% 0.10 274 / 0.06) 44%, transparent 72%);
+  will-change: transform, opacity;
+}
+.glass-head,
+.hero-grid {
+  position: relative;
+  z-index: 1;
 }
 .glass-head {
   display: flex;
@@ -348,6 +416,11 @@ svg { display: block; }
   border-radius: var(--radius-inner);
   background: var(--glass-row);
   border: 1px solid var(--glass-border-soft);
+  transition: background-color 220ms ease, border-color 220ms ease;
+}
+.glass-row:hover {
+  background: oklch(100% 0 0 / 0.095);
+  border-color: oklch(100% 0 0 / 0.22);
 }
 .gr-tag {
   font-size: var(--text-xs);
@@ -415,9 +488,14 @@ svg { display: block; }
   font-size: var(--text-xs);
   font-weight: 700;
   white-space: nowrap;
-  transition: background-color var(--dur-micro) ease;
+  box-shadow: 0 6px 18px -10px oklch(78% 0.10 274 / 0.55);
+  transition: background-color var(--dur-micro) ease, border-color var(--dur-micro) ease, box-shadow 220ms ease;
 }
-.btn-primary:hover { background: var(--color-accent-hi); border-color: var(--color-accent-hi); }
+.btn-primary:hover {
+  background: var(--color-accent-hi);
+  border-color: var(--color-accent-hi);
+  box-shadow: 0 10px 24px -8px oklch(85% 0.085 274 / 0.65);
+}
 .btn-primary:active { transform: translateY(1px); }
 
 .btn-glass-outline {
@@ -477,7 +555,8 @@ svg { display: block; }
   display: flex;
   flex-direction: column;
   justify-content: flex-end;
-  transition: border-color var(--dur-micro) ease;
+  transform-style: preserve-3d;
+  transition: border-color 220ms ease, box-shadow 260ms ease, opacity 240ms ease;
 }
 .dc-card img {
   position: absolute;
@@ -487,11 +566,40 @@ svg { display: block; }
   object-fit: cover;
   filter: brightness(0.62) saturate(0.95);
   transition: filter var(--dur-short) ease;
+  will-change: transform;
 }
-.dc-card:hover { border-color: var(--color-ink-2); }
-.dc-card:hover img { filter: brightness(0.76) saturate(1.0); }
+.dc-glare {
+  position: absolute;
+  top: 0;
+  left: 0;
+  width: 220px;
+  height: 220px;
+  margin-left: -110px;
+  margin-top: -110px;
+  border-radius: 50%;
+  pointer-events: none;
+  z-index: 1;
+  opacity: 0;
+  background: radial-gradient(circle, oklch(98% 0.03 75 / 0.24) 0%, transparent 68%);
+  will-change: transform, opacity;
+}
+.dc-card:hover {
+  border-color: var(--color-ink-2);
+  box-shadow: 0 20px 34px -18px oklch(4% 0.02 268 / 0.85);
+}
+.dc-card:hover img { filter: brightness(0.78) saturate(1.04); }
 .dc-card:active { transform: translateY(1px); }
-.dc-card[aria-pressed="true"] { border: 2px solid var(--color-accent-2); }
+.dc-card[aria-pressed="true"] {
+  border: 2px solid var(--color-accent-2);
+  box-shadow: 0 18px 34px -16px oklch(83% 0.10 62 / 0.36), 0 0 0 1px oklch(83% 0.10 62 / 0.22);
+}
+.dc-card[aria-pressed="true"] img { filter: brightness(0.80) saturate(1.06); }
+.city-strip.has-selection .dc-card:not([aria-pressed="true"]) {
+  opacity: 0.72;
+}
+.city-strip.has-selection .dc-card:not([aria-pressed="true"]):hover {
+  opacity: 0.96;
+}
 .dc-card::after {
   content: "";
   position: absolute;
@@ -524,6 +632,7 @@ svg { display: block; }
   color: var(--color-well-ink);
   border-radius: var(--radius-card);
   padding: var(--space-lg);
+  box-shadow: 0 28px 60px -32px oklch(5% 0.02 268 / 0.72);
 }
 .well-controls {
   display: flex;
@@ -623,6 +732,7 @@ svg { display: block; }
   white-space: nowrap;
 }
 .well-table td { border-bottom: 1px solid var(--color-well-rule); }
+.well-table tbody tr { transition: background-color 160ms ease; }
 .well-table tbody tr:last-child td { border-bottom: 0; }
 .well-table tbody tr:hover { background: var(--color-well-hover); }
 .well-table tbody tr.child-row { background: var(--color-well-card); }
@@ -762,19 +872,52 @@ th button.sort-btn:active { transform: translateY(1px); }
 .chart-svg { width: 100%; min-width: 660px; height: auto; }
 .chart-tooltip {
   position: absolute;
+  top: 0;
+  left: 0;
   pointer-events: none;
   background: var(--color-paper);
   color: var(--color-ink);
+  border: 1px solid var(--glass-border);
   border-radius: var(--radius-sm);
   padding: var(--space-xs) var(--space-sm);
   font-size: var(--text-xs);
   min-width: 196px;
   z-index: var(--z-tooltip);
+  box-shadow: 0 16px 32px -14px oklch(5% 0.02 268 / 0.75);
   opacity: 0;
+  visibility: hidden;
   transition: opacity var(--dur-micro) ease;
 }
-.chart-tooltip.visible { opacity: 1; }
+.chart-tooltip.visible { opacity: 1; visibility: visible; }
 .chart-tip-price { color: var(--color-accent-2); font-weight: 700; font-size: var(--text-md); }
+
+.back-to-top {
+  position: fixed;
+  right: 24px;
+  bottom: 24px;
+  z-index: 500;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 10px 16px;
+  min-height: 38px;
+  border-radius: var(--radius-pill);
+  border: 1px solid var(--glass-border);
+  background: var(--glass);
+  backdrop-filter: blur(18px);
+  -webkit-backdrop-filter: blur(18px);
+  color: var(--color-ink);
+  font-size: var(--text-xs);
+  font-weight: 600;
+  box-shadow: 0 18px 36px -14px oklch(5% 0.02 268 / 0.8);
+  opacity: 0;
+  visibility: hidden;
+  pointer-events: none;
+  transition: border-color var(--dur-micro) ease, color var(--dur-micro) ease;
+}
+.back-to-top:hover { border-color: var(--color-accent-2); color: var(--color-accent-2); }
+.back-to-top:active { transform: translateY(1px); }
+.back-to-top.is-visible { pointer-events: auto; }
 
 .pager {
   display: flex;
@@ -895,16 +1038,22 @@ details.threshold-drawer .table-scroll { overflow-x: auto; }
     justify-content: space-between;
   }
   .bone-well { padding: var(--space-md); }
+  .back-to-top { right: 16px; bottom: 16px; padding: 8px 14px; }
 }
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { transition-duration: 0.01ms !important; animation-duration: 0.01ms !important; }
+  .scroll-progress { display: none; }
 }
   </style>
 </head>
 <body>
+  <div class="scroll-progress" id="scroll-progress" aria-hidden="true"></div>
   <header class="dusk-hero">
+    <div class="hero-backdrop" id="hero-backdrop" aria-hidden="true"></div>
+    <div class="hero-backdrop-alt" id="hero-backdrop-alt" aria-hidden="true"></div>
+    <div class="hero-scrim" aria-hidden="true"></div>
     <div class="wrap hero-split">
-      <div>
+      <div class="hero-copy">
         <h1 class="hero-title">台北飛日韓特價機票</h1>
         <p class="hero-sub">從松山與桃園直飛七座日韓城市，整合含行李實付價與台灣連假請假天數，直接挑出未來三個月最值得出發的班次。</p>
         <p class="hero-meta">更新時間 {{ generated_at }}，直飛來回含稅 TWD{% if exclude_redeye %} ｜ 已排除紅眼班機{% endif %} ｜ 請假 ≤ {{ max_pto_days }} 天{% if history_days > 0 %} ｜ 私人歷史庫已累積 {{ history_days }} 天 ({{ "{:,}".format(total_snapshots) }} 筆){% endif %}</p>
@@ -914,7 +1063,8 @@ details.threshold-drawer .table-scroll { overflow-x: auto; }
         </div>
       </div>
 
-      <section class="glass-panel" aria-label="本期 3 張必搶神票">
+      <section class="glass-panel" id="glass-panel" aria-label="本期 3 張必搶神票">
+        <div class="glass-spotlight" id="glass-spotlight" aria-hidden="true"></div>
         <div class="glass-head">
           <span id="hero-panel-title">本期 3 張必搶神票</span>
           <span id="hero-mode-hint"></span>
@@ -1104,6 +1254,11 @@ details.threshold-drawer .table-scroll { overflow-x: auto; }
     </footer>
   </main>
 
+  <button id="back-to-top" class="back-to-top" type="button" aria-label="回到頁面頂部">
+    <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 19V5"/><path d="m5 12 7-7 7 7"/></svg>
+    <span>回到頂部</span>
+  </button>
+
   <script id="flight-data" type="application/json">{{ payload_json | safe }}</script>
   <script>
     const PAYLOAD = JSON.parse(document.getElementById("flight-data").textContent || "{}");
@@ -1274,6 +1429,617 @@ details.threshold-drawer .table-scroll { overflow-x: auto; }
       return _cachedBasePool;
     }
 
+    /* GSAP Dusk Editorial Motion Controller (graceful fallback when offline or prefers-reduced-motion) */
+    const Motion = (() => {
+      let enabled = false;
+      let finePointer = false;
+      let mm = null;
+      let heroPlayed = false;
+      let citiesRevealed = false;
+      let wellRevealed = false;
+      let currentHeroCity = "";
+      let refreshTimer = null;
+      let tipXTo = null;
+      let tipYTo = null;
+
+      function hasGsap() {
+        return typeof window.gsap !== "undefined";
+      }
+
+      function scheduleRefresh() {
+        if (!enabled || !hasGsap() || typeof window.ScrollTrigger === "undefined") return;
+        clearTimeout(refreshTimer);
+        refreshTimer = setTimeout(() => window.ScrollTrigger.refresh(), 90);
+      }
+
+      function rollNumber(el, fromVal, toVal, duration = 0.55) {
+        if (!el) return;
+        const target = Number(toVal) || 0;
+        const start = Number.isFinite(fromVal) ? fromVal : Math.round(target * 0.86);
+        el.dataset.val = String(target);
+        if (!enabled || !hasGsap() || start === target) {
+          el.textContent = fmtDollar(target);
+          return;
+        }
+        if (el._rollTween) el._rollTween.kill();
+        const counter = { val: start };
+        el._rollTween = window.gsap.to(counter, {
+          val: target,
+          duration,
+          ease: "power2.out",
+          onUpdate: () => {
+            el.textContent = fmtDollar(Math.round(counter.val));
+          },
+          onComplete: () => {
+            el.textContent = fmtDollar(target);
+          }
+        });
+      }
+
+      function init() {
+        const backToTopBtn = document.getElementById("back-to-top");
+        if (backToTopBtn) {
+          backToTopBtn.addEventListener("click", () => {
+            window.scrollTo({ top: 0, behavior: enabled ? "smooth" : "auto" });
+          });
+        }
+
+        if (!hasGsap()) return;
+        const gsap = window.gsap;
+        const hasST = typeof window.ScrollTrigger !== "undefined";
+        if (hasST) gsap.registerPlugin(window.ScrollTrigger);
+        gsap.defaults({ ease: "power3.out" });
+
+        mm = gsap.matchMedia();
+        mm.add(
+          {
+            isDesktop: "(min-width: 800px)",
+            isMobile: "(max-width: 799px)",
+            hasFinePointer: "(hover: hover) and (pointer: fine)",
+            reduceMotion: "(prefers-reduced-motion: reduce)"
+          },
+          (context) => {
+            const { isDesktop, hasFinePointer, reduceMotion } = context.conditions;
+            enabled = !reduceMotion;
+            finePointer = hasFinePointer && !reduceMotion;
+            const cleanups = [];
+
+            if (reduceMotion) {
+              gsap.set(".hero-copy > *, .glass-panel, #hero-grid .glass-row, #city-strip .dc-card, .bone-well", {
+                clearProps: "all"
+              });
+              return () => {};
+            }
+
+            // 1. Top scroll progress hairline
+            if (hasST) {
+              gsap.to("#scroll-progress", {
+                scaleX: 1,
+                ease: "none",
+                scrollTrigger: {
+                  trigger: document.body,
+                  start: "top top",
+                  end: "bottom bottom",
+                  scrub: 0.15
+                }
+              });
+
+              // 2. Hero backdrop parallax on desktop
+              if (isDesktop) {
+                gsap.to(["#hero-backdrop", "#hero-backdrop-alt"], {
+                  yPercent: 10,
+                  ease: "none",
+                  scrollTrigger: {
+                    trigger: ".dusk-hero",
+                    start: "top top",
+                    end: "bottom top",
+                    scrub: 0.6
+                  }
+                });
+              }
+
+              // 3. Back-to-top smoked-glass pill
+              if (backToTopBtn) {
+                gsap.set(backToTopBtn, { autoAlpha: 0, y: 12, scale: 0.94 });
+                window.ScrollTrigger.create({
+                  start: 460,
+                  end: "max",
+                  onEnter: () => {
+                    backToTopBtn.classList.add("is-visible");
+                    gsap.to(backToTopBtn, {
+                      autoAlpha: 1,
+                      y: 0,
+                      scale: 1,
+                      duration: 0.32,
+                      ease: "power3.out",
+                      overwrite: "auto"
+                    });
+                  },
+                  onLeaveBack: () => {
+                    backToTopBtn.classList.remove("is-visible");
+                    gsap.to(backToTopBtn, {
+                      autoAlpha: 0,
+                      y: 12,
+                      scale: 0.94,
+                      duration: 0.22,
+                      ease: "power2.in",
+                      overwrite: "auto"
+                    });
+                  }
+                });
+              }
+            }
+
+            // 4. Choreographed Hero Entrance Timeline (once per page load)
+            if (!heroPlayed) {
+              heroPlayed = true;
+              const tl = gsap.timeline({ defaults: { ease: "power3.out" } });
+              tl.addLabel("intro", 0)
+                .from("#hero-backdrop", {
+                  scale: 1.07,
+                  duration: 1.35,
+                  ease: "power2.out",
+                  clearProps: "scale"
+                }, "intro")
+                .from(".hero-copy > *", {
+                  y: 18,
+                  autoAlpha: 0,
+                  duration: 0.62,
+                  stagger: 0.07,
+                  clearProps: "transform,opacity,visibility"
+                }, "intro")
+                .addLabel("panel", "intro+=0.14")
+                .from("#glass-panel", {
+                  y: 22,
+                  scale: 0.985,
+                  autoAlpha: 0,
+                  duration: 0.68,
+                  clearProps: "transform,opacity,visibility"
+                }, "panel")
+                .addLabel("rows", "panel+=0.16")
+                .from("#hero-grid .glass-row", {
+                  y: 14,
+                  autoAlpha: 0,
+                  duration: 0.48,
+                  stagger: 0.08,
+                  clearProps: "transform,opacity,visibility"
+                }, "rows");
+
+              document.querySelectorAll("#hero-grid .gr-price").forEach((el) => {
+                const target = Number(el.dataset.val) || 0;
+                if (target > 0) rollNumber(el, Math.round(target * 0.84), target, 0.72);
+              });
+            }
+
+            // 5. Smoked-glass cursor spotlight (quickTo for 60fps zero-alloc tracking)
+            const panel = document.getElementById("glass-panel");
+            const spot = document.getElementById("glass-spotlight");
+            if (panel && spot && finePointer) {
+              const xTo = gsap.quickTo(spot, "x", { duration: 0.42, ease: "power3.out" });
+              const yTo = gsap.quickTo(spot, "y", { duration: 0.42, ease: "power3.out" });
+              const onEnter = (e) => {
+                const r = panel.getBoundingClientRect();
+                gsap.set(spot, { x: e.clientX - r.left, y: e.clientY - r.top });
+                gsap.to(spot, { opacity: 1, duration: 0.28, ease: "power2.out", overwrite: "auto" });
+              };
+              const onMove = (e) => {
+                const r = panel.getBoundingClientRect();
+                xTo(e.clientX - r.left);
+                yTo(e.clientY - r.top);
+              };
+              const onLeave = () => {
+                gsap.to(spot, { opacity: 0, duration: 0.36, ease: "power2.out", overwrite: "auto" });
+              };
+              panel.addEventListener("pointerenter", onEnter);
+              panel.addEventListener("pointermove", onMove);
+              panel.addEventListener("pointerleave", onLeave);
+              cleanups.push(() => {
+                panel.removeEventListener("pointerenter", onEnter);
+                panel.removeEventListener("pointermove", onMove);
+                panel.removeEventListener("pointerleave", onLeave);
+              });
+            }
+
+            // 6. 7-City Photo Strip scroll reveal (once)
+            if (hasST && !citiesRevealed) {
+              citiesRevealed = true;
+              gsap.from(".cities-band .band-head", {
+                y: 14,
+                autoAlpha: 0,
+                duration: 0.5,
+                clearProps: "transform,opacity,visibility",
+                scrollTrigger: { trigger: ".cities-band", start: "top 92%", once: true }
+              });
+              gsap.from("#city-strip .dc-card", {
+                y: 24,
+                scale: 0.97,
+                autoAlpha: 0,
+                duration: 0.58,
+                stagger: 0.055,
+                ease: "power3.out",
+                clearProps: "transform,opacity,visibility",
+                scrollTrigger: { trigger: "#city-strip", start: "top 90%", once: true }
+              });
+            }
+
+            // 7. Bone Well Flight Explorer scroll reveal (once)
+            if (hasST && !wellRevealed) {
+              wellRevealed = true;
+              gsap.from(".bone-well", {
+                y: 20,
+                autoAlpha: 0,
+                duration: 0.62,
+                clearProps: "transform,opacity,visibility",
+                scrollTrigger: { trigger: ".bone-well", start: "top 94%", once: true }
+              });
+            }
+
+            bindHeroRows();
+            bindCityCards();
+
+            return () => {
+              cleanups.forEach((fn) => fn());
+            };
+          }
+        );
+      }
+
+      function bindHeroRows() {
+        if (!finePointer || !hasGsap()) return;
+        const gsap = window.gsap;
+        document.querySelectorAll("#hero-grid .glass-row").forEach((row) => {
+          if (row.dataset.motionBound) return;
+          row.dataset.motionBound = "1";
+          row.addEventListener("pointerenter", () => {
+            if (!finePointer) return;
+            gsap.to(row, { y: -2, duration: 0.24, ease: "power2.out", overwrite: "auto" });
+          });
+          row.addEventListener("pointerleave", () => {
+            gsap.to(row, { y: 0, duration: 0.3, ease: "power3.out", overwrite: "auto" });
+          });
+        });
+      }
+
+      function animateHeroUpdate(prevPrices) {
+        bindHeroRows();
+        if (!enabled || !hasGsap()) return;
+        const gsap = window.gsap;
+        gsap.fromTo(
+          "#hero-grid .glass-row",
+          { y: 8, autoAlpha: 0.35 },
+          {
+            y: 0,
+            autoAlpha: 1,
+            duration: 0.36,
+            stagger: 0.055,
+            ease: "power3.out",
+            clearProps: "transform,opacity,visibility",
+            overwrite: "auto"
+          }
+        );
+        document.querySelectorAll("#hero-grid .gr-price").forEach((el, idx) => {
+          const target = Number(el.dataset.val) || 0;
+          const prev = prevPrices[idx];
+          if (target > 0) rollNumber(el, prev !== undefined ? prev : Math.round(target * 0.88), target, 0.52);
+        });
+      }
+
+      function setHeroCity(city) {
+        if (city === currentHeroCity) return;
+        currentHeroCity = city;
+        const alt = document.getElementById("hero-backdrop-alt");
+        if (!alt) return;
+
+        if (!city || !CITY_PHOTOS[city]) {
+          if (enabled && hasGsap()) {
+            window.gsap.to(alt, { autoAlpha: 0, duration: 0.55, ease: "power2.out", overwrite: "auto" });
+          } else {
+            alt.style.opacity = "0";
+            alt.style.visibility = "hidden";
+          }
+          return;
+        }
+
+        const photoUrl = safeUrl(CITY_PHOTOS[city].url);
+        if (photoUrl === "#") return;
+        const img = new Image();
+        img.onload = () => {
+          if (currentHeroCity !== city) return;
+          alt.style.backgroundImage = `url("${photoUrl.replace(/"/g, '\\"')}")`;
+          if (enabled && hasGsap()) {
+            window.gsap.fromTo(
+              alt,
+              { autoAlpha: 0, scale: 1.05 },
+              { autoAlpha: 1, scale: 1.0, duration: 0.72, ease: "power2.out", overwrite: "auto" }
+            );
+          } else {
+            alt.style.opacity = "1";
+            alt.style.visibility = "visible";
+          }
+        };
+        img.src = photoUrl;
+      }
+
+      function bindCityCards() {
+        if (!hasGsap()) return;
+        const gsap = window.gsap;
+        document.querySelectorAll("#city-strip .dc-card").forEach((card) => {
+          if (card.dataset.motionBound) return;
+          card.dataset.motionBound = "1";
+          const img = card.querySelector("img");
+          const content = card.querySelector(".dc-content");
+          const glare = card.querySelector(".dc-glare");
+
+          const rotXTo = gsap.quickTo(card, "rotationX", { duration: 0.35, ease: "power3.out" });
+          const rotYTo = gsap.quickTo(card, "rotationY", { duration: 0.35, ease: "power3.out" });
+          const glareXTo = glare ? gsap.quickTo(glare, "x", { duration: 0.28, ease: "power3.out" }) : null;
+          const glareYTo = glare ? gsap.quickTo(glare, "y", { duration: 0.28, ease: "power3.out" }) : null;
+
+          card.addEventListener("pointerenter", (e) => {
+            if (!finePointer) return;
+            gsap.set(card, { transformPerspective: 800 });
+            gsap.to(card, { y: -4, duration: 0.3, ease: "power2.out", overwrite: "auto" });
+            if (img) gsap.to(img, { scale: 1.08, duration: 0.55, ease: "power2.out", overwrite: "auto" });
+            if (content) gsap.to(content, { y: -4, duration: 0.32, ease: "power2.out", overwrite: "auto" });
+            if (glare) {
+              const r = card.getBoundingClientRect();
+              gsap.set(glare, { x: e.clientX - r.left, y: e.clientY - r.top });
+              gsap.to(glare, { opacity: 1, duration: 0.25, overwrite: "auto" });
+            }
+          });
+
+          card.addEventListener("pointermove", (e) => {
+            if (!finePointer) return;
+            const r = card.getBoundingClientRect();
+            const px = (e.clientX - r.left) / r.width;
+            const py = (e.clientY - r.top) / r.height;
+            rotYTo((px - 0.5) * 8);
+            rotXTo((0.5 - py) * 8);
+            if (glareXTo && glareYTo) {
+              glareXTo(e.clientX - r.left);
+              glareYTo(e.clientY - r.top);
+            }
+          });
+
+          card.addEventListener("pointerleave", () => {
+            if (!hasGsap()) return;
+            gsap.to(card, {
+              y: 0,
+              rotationX: 0,
+              rotationY: 0,
+              duration: 0.48,
+              ease: "power3.out",
+              overwrite: "auto"
+            });
+            if (img) gsap.to(img, { scale: 1, duration: 0.5, ease: "power3.out", overwrite: "auto" });
+            if (content) gsap.to(content, { y: 0, duration: 0.36, ease: "power3.out", overwrite: "auto" });
+            if (glare) gsap.to(glare, { opacity: 0, duration: 0.3, overwrite: "auto" });
+          });
+        });
+      }
+
+      function pulseCityCard(card) {
+        if (!enabled || !hasGsap() || !card) return;
+        window.gsap.fromTo(
+          card,
+          { scale: 0.96 },
+          { scale: 1, duration: 0.34, ease: "back.out(2.0)", clearProps: "scale", overwrite: "auto" }
+        );
+      }
+
+      function toggleDrawer(el, open, onOpened) {
+        if (!el) return;
+        if (!enabled || !hasGsap()) {
+          el.classList.toggle("hidden", !open);
+          if (open && onOpened) onOpened();
+          return;
+        }
+        const gsap = window.gsap;
+        gsap.killTweensOf(el);
+        if (open) {
+          el.classList.remove("hidden");
+          if (onOpened) onOpened();
+          gsap.fromTo(
+            el,
+            { autoAlpha: 0, y: -10, clipPath: "inset(0% 0% 100% 0% round 12px)" },
+            {
+              autoAlpha: 1,
+              y: 0,
+              clipPath: "inset(0% 0% 0% 0% round 12px)",
+              duration: 0.36,
+              ease: "power3.out",
+              clearProps: "transform,clipPath,opacity,visibility",
+              onComplete: scheduleRefresh
+            }
+          );
+        } else {
+          if (el.classList.contains("hidden")) return;
+          gsap.to(el, {
+            autoAlpha: 0,
+            y: -8,
+            clipPath: "inset(0% 0% 100% 0% round 12px)",
+            duration: 0.22,
+            ease: "power2.in",
+            onComplete: () => {
+              el.classList.add("hidden");
+              gsap.set(el, { clearProps: "all" });
+              scheduleRefresh();
+            }
+          });
+        }
+      }
+
+      function animateTableRows(tbody, expandedGroupKey) {
+        if (!enabled || !hasGsap() || !tbody) return;
+        const gsap = window.gsap;
+        if (expandedGroupKey) {
+          const children = Array.from(tbody.querySelectorAll("tr.child-row")).filter(
+            (tr) => tr.dataset.parentGroup === expandedGroupKey
+          );
+          if (children.length) {
+            gsap.fromTo(
+              children.slice(0, 16),
+              { y: -8, autoAlpha: 0 },
+              {
+                y: 0,
+                autoAlpha: 1,
+                duration: 0.28,
+                stagger: 0.028,
+                ease: "power2.out",
+                clearProps: "transform,opacity,visibility",
+                overwrite: "auto"
+              }
+            );
+          }
+          scheduleRefresh();
+          return;
+        }
+        const rows = Array.from(tbody.querySelectorAll("tr")).slice(0, 18);
+        if (!rows.length) return;
+        gsap.fromTo(
+          rows,
+          { y: 10, autoAlpha: 0 },
+          {
+            y: 0,
+            autoAlpha: 1,
+            duration: 0.32,
+            stagger: 0.018,
+            ease: "power2.out",
+            clearProps: "transform,opacity,visibility",
+            overwrite: "auto"
+          }
+        );
+        scheduleRefresh();
+      }
+
+      function popStar(btn) {
+        if (!enabled || !hasGsap() || !btn) return;
+        const gsap = window.gsap;
+        const svg = btn.querySelector("svg");
+        if (svg) {
+          gsap.fromTo(
+            svg,
+            { scale: 0.68, rotation: -16 },
+            { scale: 1, rotation: 0, duration: 0.42, ease: "back.out(2.6)", clearProps: "transform" }
+          );
+        }
+        const starChip = document.getElementById("btn-starred-only");
+        if (starChip) {
+          gsap.fromTo(
+            starChip,
+            { scale: 1.05 },
+            { scale: 1, duration: 0.28, ease: "power2.out", clearProps: "transform" }
+          );
+        }
+      }
+
+      function pulseStatus(el) {
+        if (!enabled || !hasGsap() || !el) return;
+        window.gsap.fromTo(
+          el,
+          { autoAlpha: 0.45, y: -3 },
+          { autoAlpha: 1, y: 0, duration: 0.28, ease: "power2.out", clearProps: "transform,opacity,visibility" }
+        );
+      }
+
+      function animateTrendChart(svg, plotW) {
+        if (!enabled || !hasGsap() || !svg) return;
+        const gsap = window.gsap;
+        const tl = gsap.timeline();
+        const holBands = svg.querySelectorAll(".chart-hol-band");
+        const clipRect = svg.querySelector("#trend-clip-rect");
+        const markers = svg.querySelectorAll(".pt-marker");
+
+        if (holBands.length) {
+          tl.fromTo(holBands, { opacity: 0 }, { opacity: 1, duration: 0.36, stagger: 0.03, ease: "power2.out" }, 0);
+        }
+        if (clipRect) {
+          tl.fromTo(clipRect, { attr: { width: 0 } }, { attr: { width: plotW }, duration: 0.82, ease: "power2.inOut" }, 0.04);
+        }
+        if (markers.length) {
+          tl.fromTo(
+            markers,
+            { scale: 0, autoAlpha: 0, transformOrigin: "50% 50%" },
+            {
+              scale: 1,
+              autoAlpha: 1,
+              duration: 0.34,
+              stagger: { amount: 0.34, from: "start" },
+              ease: "back.out(1.7)"
+            },
+            0.22
+          );
+        }
+      }
+
+      function moveChartTooltip(tooltip, x, y, wasVisible) {
+        if (!tooltip) return;
+        if (!enabled || !hasGsap()) {
+          tooltip.style.transform = `translate3d(${x}px, ${y}px, 0)`;
+          tooltip.classList.add("visible");
+          return;
+        }
+        const gsap = window.gsap;
+        if (!tipXTo || !tipYTo) {
+          tipXTo = gsap.quickTo(tooltip, "x", { duration: 0.2, ease: "power3.out" });
+          tipYTo = gsap.quickTo(tooltip, "y", { duration: 0.2, ease: "power3.out" });
+        }
+        if (!wasVisible) {
+          gsap.set(tooltip, { x, y });
+          tooltip.classList.add("visible");
+          gsap.fromTo(
+            tooltip,
+            { autoAlpha: 0, scale: 0.95 },
+            { autoAlpha: 1, scale: 1, duration: 0.2, ease: "power2.out", overwrite: "auto" }
+          );
+        } else {
+          tipXTo(x);
+          tipYTo(y);
+        }
+      }
+
+      function hideChartTooltip(tooltip) {
+        if (!tooltip) return;
+        tooltip.classList.remove("visible");
+        if (enabled && hasGsap()) {
+          window.gsap.to(tooltip, { autoAlpha: 0, scale: 0.96, duration: 0.16, ease: "power2.in", overwrite: "auto" });
+        }
+      }
+
+      function hoverChartMarker(el, active) {
+        if (!enabled || !hasGsap() || !el) return;
+        window.gsap.to(el, {
+          scale: active ? 1.55 : 1,
+          transformOrigin: "50% 50%",
+          duration: active ? 0.2 : 0.24,
+          ease: active ? "back.out(2.2)" : "power2.out",
+          overwrite: "auto"
+        });
+      }
+
+      return {
+        init,
+        rollNumber,
+        bindHeroRows,
+        animateHeroUpdate,
+        setHeroCity,
+        bindCityCards,
+        pulseCityCard,
+        toggleDrawer,
+        animateTableRows,
+        popStar,
+        pulseStatus,
+        animateTrendChart,
+        moveChartTooltip,
+        hideChartTooltip,
+        hoverChartMarker,
+        scheduleRefresh
+      };
+    })();
+
+    let _isBooted = false;
+    let _renderedCityOrderKey = "";
+
     /* Hero Toggles */
     const btnBaggage = document.getElementById("btn-baggage");
     btnBaggage.addEventListener("click", () => {
@@ -1283,7 +2049,7 @@ details.threshold-drawer .table-scroll { overflow-x: auto; }
         ? `含 20kg 行李實付 (+${BAGGAGE_FEE.toLocaleString("zh-TW")})`
         : "目前顯示：手提裸價 (點此加行李)";
       state.page = 1;
-      renderAll();
+      renderAll({ animateHero: true, animateRows: true });
     });
 
     const btnNoRedEye = document.getElementById("btn-no-redeye");
@@ -1291,11 +2057,14 @@ details.threshold-drawer .table-scroll { overflow-x: auto; }
       state.excludeRedEye = !state.excludeRedEye;
       btnNoRedEye.setAttribute("aria-pressed", String(state.excludeRedEye));
       state.page = 1;
-      renderAll();
+      renderAll({ animateHero: true, animateRows: true });
     });
 
     /* Smoked Glass Top-3 Panel */
-    function renderHeroSteals(pool) {
+    function renderHeroSteals(pool, animate = false) {
+      const prevPrices = Array.from(document.querySelectorAll("#hero-grid .gr-price")).map((el) =>
+        Number(el.dataset.val)
+      );
       const dealsPool = pool.filter((e) => e.isValueDeal);
       const sourcePool = dealsPool.length ? dealsPool : pool;
       const hasDeals = dealsPool.length > 0;
@@ -1349,7 +2118,7 @@ details.threshold-drawer .table-scroll { overflow-x: auto; }
               <div class="gr-sub">${shortDate(o.depart_date)} ${shortDate(o.return_date)} (請 ${o.pto_days} 休 ${o.total_days})</div>
             </div>
             <div class="gr-price-box">
-              <div class="gr-price">${fmtDollar(ev.price)}</div>
+              <div class="gr-price" data-val="${ev.price}">${fmtDollar(ev.price)}</div>
               ${ev.saveAmt > 0 ? `<div class="gr-save">${ev.foldLabel} 省 ${fmtDollar(ev.saveAmt)}</div>` : ""}
             </div>
             <div class="gr-actions">
@@ -1362,6 +2131,19 @@ details.threshold-drawer .table-scroll { overflow-x: auto; }
           </article>
         `;
       }).join("");
+
+      if (animate) Motion.animateHeroUpdate(prevPrices);
+      else Motion.bindHeroRows();
+    }
+
+    function syncCitySelectionUi(clickedCard) {
+      const strip = document.getElementById("city-strip");
+      strip.classList.toggle("has-selection", Boolean(state.city));
+      strip.querySelectorAll(".dc-card").forEach((b) => {
+        b.setAttribute("aria-pressed", String(b.dataset.city === state.city));
+      });
+      if (clickedCard && state.city) Motion.pulseCityCard(clickedCard);
+      Motion.setHeroCity(state.city);
     }
 
     /* 7-City Atmospheric Photo Strip */
@@ -1379,14 +2161,43 @@ details.threshold-drawer .table-scroll { overflow-x: auto; }
       }).sort((a, b) => a.best.price - b.best.price);
 
       const strip = document.getElementById("city-strip");
+      const orderKey = cards.map((c) => c.city).join("|");
+
+      if (_renderedCityOrderKey === orderKey && strip.children.length === cards.length) {
+        cards.forEach(({ city, best }) => {
+          const card = Array.from(strip.children).find((el) => el.dataset.city === city);
+          if (!card) return;
+          card.setAttribute("aria-pressed", String(state.city === city));
+          const priceEl = card.querySelector(".dc-price");
+          const airEl = card.querySelector(".dc-air");
+          if (priceEl) {
+            const prev = Number(priceEl.dataset.val);
+            Motion.rollNumber(priceEl, Number.isFinite(prev) ? prev : best.price, best.price, 0.5);
+          }
+          if (airEl) airEl.textContent = best.o.airline_name;
+        });
+        strip.classList.toggle("has-selection", Boolean(state.city));
+        Motion.setHeroCity(state.city);
+        return;
+      }
+
+      const prevCityPrices = new Map();
+      strip.querySelectorAll(".dc-card").forEach((c) => {
+        const p = c.querySelector(".dc-price");
+        if (p && p.dataset.val) prevCityPrices.set(c.dataset.city, Number(p.dataset.val));
+      });
+
+      _renderedCityOrderKey = orderKey;
+      strip.classList.toggle("has-selection", Boolean(state.city));
       strip.innerHTML = cards.map(({ city, best }) => {
         const ph = CITY_PHOTOS[city] || CITY_PHOTOS["大阪"] || { url: "", alt: city };
         return `
           <button class="dc-card" type="button" data-city="${esc(city)}" aria-pressed="${state.city === city}">
             <img src="${esc(safeUrl(ph.url))}" alt="${esc(ph.alt)}" loading="lazy" onerror="this.parentElement.classList.add('img-err')" />
+            <span class="dc-glare" aria-hidden="true"></span>
             <div class="dc-content">
               <div class="dc-city">${esc(city)}</div>
-              <div class="dc-price">${fmtDollar(best.price)}</div>
+              <div class="dc-price" data-val="${best.price}">${fmtDollar(best.price)}</div>
               <div class="dc-air">${esc(best.o.airline_name)}</div>
             </div>
           </button>
@@ -1394,14 +2205,25 @@ details.threshold-drawer .table-scroll { overflow-x: auto; }
       }).join("");
 
       strip.querySelectorAll(".dc-card").forEach((btn) => {
+        if (prevCityPrices.has(btn.dataset.city)) {
+          const pEl = btn.querySelector(".dc-price");
+          const target = Number(pEl.dataset.val);
+          const prev = prevCityPrices.get(btn.dataset.city);
+          if (prev !== target) Motion.rollNumber(pEl, prev, target, 0.5);
+        }
         btn.addEventListener("click", () => {
           const picked = btn.dataset.city;
           state.city = state.city === picked ? "" : picked;
           if (state.city) state.chartCity = state.city;
           state.page = 1;
-          renderAll();
+          syncCitySelectionUi(btn);
+          renderTableSection(getBasePool(), { animateRows: true });
+          if (!chartDrawer.classList.contains("hidden")) renderTrendChart();
         });
       });
+
+      Motion.bindCityCards();
+      Motion.setHeroCity(state.city);
     }
 
     /* Controls Binding */
@@ -1410,7 +2232,7 @@ details.threshold-drawer .table-scroll { overflow-x: auto; }
       state.dealsOnly = !state.dealsOnly;
       chipDeals.setAttribute("aria-pressed", String(state.dealsOnly));
       state.page = 1;
-      renderTableSection(getBasePool());
+      renderTableSection(getBasePool(), { animateRows: true });
     });
 
     const chipInv = document.getElementById("chip-inv");
@@ -1418,7 +2240,7 @@ details.threshold-drawer .table-scroll { overflow-x: auto; }
       state.invOnly = !state.invOnly;
       chipInv.setAttribute("aria-pressed", String(state.invOnly));
       state.page = 1;
-      renderTableSection(getBasePool());
+      renderTableSection(getBasePool(), { animateRows: true });
     });
 
     const chipHol = document.getElementById("chip-hol");
@@ -1426,10 +2248,10 @@ details.threshold-drawer .table-scroll { overflow-x: auto; }
     chipHol.addEventListener("click", () => {
       state.holidayOpen = !state.holidayOpen;
       chipHol.setAttribute("aria-pressed", String(state.holidayOpen));
-      if (holDrawer) holDrawer.classList.toggle("hidden", !state.holidayOpen);
+      if (holDrawer) Motion.toggleDrawer(holDrawer, state.holidayOpen);
       if (!state.holidayOpen) state.holidayKeyword = "";
       state.page = 1;
-      renderTableSection(getBasePool());
+      renderTableSection(getBasePool(), { animateRows: true });
     });
 
     document.querySelectorAll("#holiday-chips .w-chip").forEach((btn) => {
@@ -1439,7 +2261,7 @@ details.threshold-drawer .table-scroll { overflow-x: auto; }
           b.setAttribute("aria-pressed", String(b.dataset.lw === state.holidayKeyword));
         });
         state.page = 1;
-        renderTableSection(getBasePool());
+        renderTableSection(getBasePool(), { animateRows: true });
       });
     });
 
@@ -1448,7 +2270,7 @@ details.threshold-drawer .table-scroll { overflow-x: auto; }
       state.lowPtoOnly = !state.lowPtoOnly;
       chipLowPto.setAttribute("aria-pressed", String(state.lowPtoOnly));
       state.page = 1;
-      renderTableSection(getBasePool());
+      renderTableSection(getBasePool(), { animateRows: true });
     });
 
     const btnStarOnly = document.getElementById("btn-starred-only");
@@ -1456,7 +2278,7 @@ details.threshold-drawer .table-scroll { overflow-x: auto; }
       state.starredOnly = !state.starredOnly;
       btnStarOnly.setAttribute("aria-pressed", String(state.starredOnly));
       state.page = 1;
-      renderTableSection(getBasePool());
+      renderTableSection(getBasePool(), { animateRows: true });
     });
 
     const btnGroupDates = document.getElementById("btn-group-dates");
@@ -1464,24 +2286,25 @@ details.threshold-drawer .table-scroll { overflow-x: auto; }
       state.groupDates = !state.groupDates;
       btnGroupDates.setAttribute("aria-pressed", String(state.groupDates));
       state.page = 1;
-      renderTableSection(getBasePool());
+      renderTableSection(getBasePool(), { animateRows: true });
     });
 
     const btnToggleChart = document.getElementById("btn-toggle-chart");
     const chartDrawer = document.getElementById("chart-drawer");
     btnToggleChart.addEventListener("click", () => {
       const opening = chartDrawer.classList.contains("hidden");
-      chartDrawer.classList.toggle("hidden", !opening);
       btnToggleChart.setAttribute("aria-expanded", String(opening));
-      if (opening) renderTrendChart();
+      Motion.toggleDrawer(chartDrawer, opening, () => {
+        renderTrendChart();
+      });
     });
 
     const btnMore = document.getElementById("btn-more-filters");
     const moreDrawer = document.getElementById("more-filters-drawer");
     btnMore.addEventListener("click", () => {
       const opening = moreDrawer.classList.contains("hidden");
-      moreDrawer.classList.toggle("hidden", !opening);
       btnMore.setAttribute("aria-expanded", String(opening));
+      Motion.toggleDrawer(moreDrawer, opening);
     });
 
     function updateMoreFiltersBadge() {
@@ -1509,7 +2332,7 @@ details.threshold-drawer .table-scroll { overflow-x: auto; }
         state[key] = el.value.trim();
         state.page = 1;
         updateMoreFiltersBadge();
-        renderTableSection(getBasePool());
+        renderTableSection(getBasePool(), { animateRows: true });
       };
       el.addEventListener(el.tagName === "INPUT" ? "input" : "change", () => {
         if (debounceMs > 0) {
@@ -1541,10 +2364,11 @@ details.threshold-drawer .table-scroll { overflow-x: auto; }
       document.querySelectorAll("#holiday-chips .w-chip").forEach((b) => {
         b.setAttribute("aria-pressed", String(b.dataset.lw === ""));
       });
-      if (holDrawer) holDrawer.classList.add("hidden");
+      if (holDrawer) Motion.toggleDrawer(holDrawer, false);
       updateMoreFiltersBadge();
       syncSortIndicators();
-      renderAll();
+      syncCitySelectionUi(null);
+      renderAll({ animateHero: false, animateRows: true });
     });
 
     document.querySelectorAll("button.sort-btn").forEach((btn) => {
@@ -1554,7 +2378,7 @@ details.threshold-drawer .table-scroll { overflow-x: auto; }
         else { state.sortKey = key; state.sortDir = "asc"; }
         syncSortIndicators();
         state.page = 1;
-        renderTableSection(getBasePool());
+        renderTableSection(getBasePool(), { animateRows: true });
       });
     });
 
@@ -1566,7 +2390,7 @@ details.threshold-drawer .table-scroll { overflow-x: auto; }
         state.sortDir = d || "asc";
         syncSortIndicators();
         state.page = 1;
-        renderTableSection(getBasePool());
+        renderTableSection(getBasePool(), { animateRows: true });
       });
     }
 
@@ -1575,19 +2399,28 @@ details.threshold-drawer .table-scroll { overflow-x: auto; }
       starredSet.forEach((k) => { if (VALID_DEAL_KEYS.has(k)) n++; });
       document.getElementById("star-count").textContent = String(n);
     }
-    function toggleStar(key) {
-      if (starredSet.has(key)) starredSet.delete(key);
-      else starredSet.add(key);
+    function toggleStar(key, btnEl) {
+      const nowStarred = !starredSet.has(key);
+      if (nowStarred) starredSet.add(key);
+      else starredSet.delete(key);
       try { localStorage.setItem(STAR_STORAGE_KEY, JSON.stringify(Array.from(starredSet))); } catch (_) {}
       updateStarCount();
-      renderTableSection(getBasePool());
+      if (state.starredOnly) {
+        renderTableSection(getBasePool(), { animateRows: true });
+      } else if (btnEl) {
+        btnEl.setAttribute("aria-pressed", String(nowStarred));
+        Motion.popStar(btnEl);
+      } else {
+        renderTableSection(getBasePool(), { animateRows: false });
+      }
     }
     function starSvg() {
       return `<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><polygon points="12 2 15.09 8.26 22 9.27 17 14.14 18.18 21.02 12 17.77 5.82 21.02 7 14.14 2 9.27 8.91 8.26 12 2"/></svg>`;
     }
 
     /* Bone Well Flight Table */
-    function renderTableSection(pool) {
+    function renderTableSection(pool, opts = {}) {
+      const { animateRows = false, expandedGroupKey = null } = opts;
       const kw = state.search.toLowerCase();
 
       // 先套用「除了 invOnly 與 dealsOnly 之外」的所有情境條件，讓「傳航比廉航便宜 (N)」的數字 100% 反映點下去能看到的筆數
@@ -1649,8 +2482,11 @@ details.threshold-drawer .table-scroll { overflow-x: auto; }
       const pageUnits = units.slice(start, start + PAGE_SIZE);
 
       const sCnt = filtered.filter((x) => x.tier === "S").length;
-      document.getElementById("result-status").textContent =
-        `${filtered.length.toLocaleString("zh-TW")} 筆航班，必搶 ${sCnt} 筆`;
+      const statusEl = document.getElementById("result-status");
+      const nextStatus = `${filtered.length.toLocaleString("zh-TW")} 筆航班，必搶 ${sCnt} 筆`;
+      const statusChanged = statusEl.textContent !== nextStatus;
+      statusEl.textContent = nextStatus;
+      if (animateRows && statusChanged) Motion.pulseStatus(statusEl);
       document.getElementById("empty-state").classList.toggle("hidden", totalUnits > 0);
 
       function renderRowHtml(ev, isChild, gKey, extraCount) {
@@ -1687,7 +2523,7 @@ details.threshold-drawer .table-scroll { overflow-x: auto; }
           : "";
 
         return `
-          <tr class="${isChild ? "child-row" : ""}">
+          <tr class="${isChild ? "child-row" : ""}"${isChild ? ` data-parent-group="${esc(gKey)}"` : ""}>
             <td class="col-route">
               <div class="route-wrap">
                 <button class="star-btn" type="button" data-star="${esc(o.deal_key)}" aria-pressed="${isStarred}" aria-label="收藏 ${esc(o.dest_city_name)} ${esc(o.airline_name)}">${starSvg()}</button>
@@ -1742,25 +2578,37 @@ details.threshold-drawer .table-scroll { overflow-x: auto; }
         totalUnits === 0 ? "" : `第 ${state.page} / ${totalPages} 頁 (${totalUnits} 列)`;
       document.getElementById("prev-page").disabled = state.page <= 1;
       document.getElementById("next-page").disabled = state.page >= totalPages;
+
+      if (expandedGroupKey) Motion.animateTableRows(tbody, expandedGroupKey);
+      else if (animateRows) Motion.animateTableRows(tbody, null);
     }
 
     document.getElementById("offers-tbody").addEventListener("click", (evt) => {
       const starBtn = evt.target.closest(".star-btn");
       if (starBtn) {
-        toggleStar(starBtn.dataset.star);
+        toggleStar(starBtn.dataset.star, starBtn);
         return;
       }
       const expandBtn = evt.target.closest(".expand-btn");
       if (expandBtn) {
         const gk = expandBtn.dataset.group;
-        if (expandedGroups.has(gk)) expandedGroups.delete(gk);
-        else expandedGroups.add(gk);
-        renderTableSection(getBasePool());
+        const opening = !expandedGroups.has(gk);
+        if (opening) expandedGroups.add(gk);
+        else expandedGroups.delete(gk);
+        renderTableSection(getBasePool(), { animateRows: false, expandedGroupKey: opening ? gk : null });
       }
     });
 
-    document.getElementById("prev-page").addEventListener("click", () => { if (state.page > 1) { state.page--; renderTableSection(getBasePool()); } });
-    document.getElementById("next-page").addEventListener("click", () => { state.page++; renderTableSection(getBasePool()); });
+    document.getElementById("prev-page").addEventListener("click", () => {
+      if (state.page > 1) {
+        state.page--;
+        renderTableSection(getBasePool(), { animateRows: true });
+      }
+    });
+    document.getElementById("next-page").addEventListener("click", () => {
+      state.page++;
+      renderTableSection(getBasePool(), { animateRows: true });
+    });
 
     /* Collapsible 3-Month Trend Chart */
     function renderTrendChart() {
@@ -1814,11 +2662,21 @@ details.threshold-drawer .table-scroll { overflow-x: auto; }
       const xOf = (idx) => dates.length === 1 ? padL + plotW / 2 : padL + (idx / (dates.length - 1)) * plotW;
       const yOf = (p) => padT + (1 - (p - minP) / rangeP) * plotH;
 
-      let html = "";
+      let html = `
+        <defs>
+          <clipPath id="trend-reveal-clip">
+            <rect id="trend-clip-rect" x="${padL}" y="${padT - 8}" width="${plotW}" height="${plotH + 16}" />
+          </clipPath>
+          <linearGradient id="lcc-area-grad" x1="0" y1="0" x2="0" y2="1">
+            <stop offset="0%" stop-color="var(--color-well-link)" stop-opacity="0.16" />
+            <stop offset="100%" stop-color="var(--color-well-link)" stop-opacity="0.0" />
+          </linearGradient>
+        </defs>
+      `;
       dates.forEach((d, idx) => {
         if (byDate.get(d).isHoliday) {
           const cx = xOf(idx), bw = Math.max(16, plotW / Math.max(dates.length, 12));
-          html += `<rect x="${(cx - bw / 2).toFixed(1)}" y="${padT}" width="${bw.toFixed(1)}" height="${plotH}" fill="var(--color-well-hol)"/>`;
+          html += `<rect class="chart-hol-band" x="${(cx - bw / 2).toFixed(1)}" y="${padT}" width="${bw.toFixed(1)}" height="${plotH}" fill="var(--color-well-hol)"/>`;
         }
       });
       for (let i = 0; i <= 4; i++) {
@@ -1832,18 +2690,25 @@ details.threshold-drawer .table-scroll { overflow-x: auto; }
           html += `<text x="${xOf(idx).toFixed(1)}" y="${H - 8}" text-anchor="middle" font-size="11" fill="var(--color-well-muted)">${d.slice(5)}</text>`;
         }
       });
+      html += `<g clip-path="url(#trend-reveal-clip)">`;
       if (lccPts.length > 1) {
-        html += `<path d="${lccPts.map((p, i) => `${i === 0 ? "M" : "L"}${xOf(p.idx).toFixed(1)},${yOf(p.ev.price).toFixed(1)}`).join(" ")}" fill="none" stroke="var(--color-well-link)" stroke-width="2"/>`;
+        const lccPath = lccPts.map((p, i) => `${i === 0 ? "M" : "L"}${xOf(p.idx).toFixed(1)},${yOf(p.ev.price).toFixed(1)}`).join(" ");
+        const firstX = xOf(lccPts[0].idx).toFixed(1);
+        const lastX = xOf(lccPts[lccPts.length - 1].idx).toFixed(1);
+        const baseY = (padT + plotH).toFixed(1);
+        html += `<path d="${lccPath} L${lastX},${baseY} L${firstX},${baseY} Z" fill="url(#lcc-area-grad)"/>`;
+        html += `<path d="${lccPath}" fill="none" stroke="var(--color-well-link)" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/>`;
       }
       if (fscPts.length > 1) {
-        html += `<path d="${fscPts.map((p, i) => `${i === 0 ? "M" : "L"}${xOf(p.idx).toFixed(1)},${yOf(p.ev.price).toFixed(1)}`).join(" ")}" fill="none" stroke="var(--color-well-ink)" stroke-width="2" stroke-dasharray="6 4"/>`;
+        html += `<path d="${fscPts.map((p, i) => `${i === 0 ? "M" : "L"}${xOf(p.idx).toFixed(1)},${yOf(p.ev.price).toFixed(1)}`).join(" ")}" fill="none" stroke="var(--color-well-ink)" stroke-width="2" stroke-dasharray="6 4" stroke-linecap="round"/>`;
       }
+      html += `</g>`;
       lccPts.forEach((p, i) => {
         html += `<circle class="pt-marker" tabindex="0" data-s="lcc" data-i="${i}" cx="${xOf(p.idx).toFixed(1)}" cy="${yOf(p.ev.price).toFixed(1)}" r="4.5" fill="var(--color-well-link)" stroke="var(--color-well-card)" stroke-width="1.5" style="cursor:pointer;"/>`;
       });
       fscPts.forEach((p, i) => {
         const cx = xOf(p.idx), cy = yOf(p.ev.price);
-        html += `<rect class="pt-marker" tabindex="0" data-s="fsc" data-i="${i}" x="${(cx - 4).toFixed(1)}" y="${(cy - 4).toFixed(1)}" width="8" height="8" fill="var(--color-well-ink)" stroke="var(--color-well-card)" stroke-width="1.5" style="cursor:pointer;"/>`;
+        html += `<rect class="pt-marker" tabindex="0" data-s="fsc" data-i="${i}" x="${(cx - 4).toFixed(1)}" y="${(cy - 4).toFixed(1)}" width="8" height="8" rx="1.5" fill="var(--color-well-ink)" stroke="var(--color-well-card)" stroke-width="1.5" style="cursor:pointer;"/>`;
       });
       svg.innerHTML = html;
 
@@ -1851,40 +2716,66 @@ details.threshold-drawer .table-scroll { overflow-x: auto; }
       const minF = fscPts.length ? Math.min(...fscPts.map((p) => p.ev.price)) : null;
       summaryEl.textContent = `藍實線廉航最低 ${fmtDollar(minL)}，深虛線傳航最低 ${fmtDollar(minF)}`;
 
+      Motion.animateTrendChart(svg, plotW);
+
       function showTip(el) {
         const pt = el.dataset.s === "lcc" ? lccPts[Number(el.dataset.i)] : fscPts[Number(el.dataset.i)];
         if (!pt) return;
         const ev = pt.ev, o = ev.o;
+        const wasVisible = tooltip.classList.contains("visible");
         tooltip.innerHTML = `
           <div>${esc(o.origin)} → ${esc(o.dest)} ${esc(o.airline_name)}</div>
           <div class="chart-tip-price">${fmtDollar(ev.price)}</div>
           <div>${shortDate(o.depart_date)} ${shortDate(o.return_date)}</div>
         `;
         const sr = svg.parentElement.getBoundingClientRect(), er = el.getBoundingClientRect();
-        let left = er.left - sr.left + 12;
-        if (left + 205 > sr.width) left = Math.max(8, er.left - sr.left - 210);
-        tooltip.style.left = left + "px";
-        tooltip.style.top = Math.max(8, er.top - sr.top - 8) + "px";
-        tooltip.classList.add("visible");
+        let left = er.left - sr.left + 14;
+        if (left + 205 > sr.width) left = Math.max(8, er.left - sr.left - 212);
+        const top = Math.max(8, er.top - sr.top - 10);
+        Motion.moveChartTooltip(tooltip, left, top, wasVisible);
       }
       svg.querySelectorAll(".pt-marker").forEach((el) => {
-        el.addEventListener("mouseenter", () => showTip(el));
-        el.addEventListener("focus", () => showTip(el));
-        el.addEventListener("mouseleave", () => tooltip.classList.remove("visible"));
-        el.addEventListener("blur", () => tooltip.classList.remove("visible"));
+        el.addEventListener("mouseenter", () => {
+          Motion.hoverChartMarker(el, true);
+          showTip(el);
+        });
+        el.addEventListener("focus", () => {
+          Motion.hoverChartMarker(el, true);
+          showTip(el);
+        });
+        el.addEventListener("mouseleave", () => {
+          Motion.hoverChartMarker(el, false);
+          Motion.hideChartTooltip(tooltip);
+        });
+        el.addEventListener("blur", () => {
+          Motion.hoverChartMarker(el, false);
+          Motion.hideChartTooltip(tooltip);
+        });
       });
     }
 
-    function renderAll() {
+    function renderAll(opts = {}) {
+      const { animateHero = false, animateRows = false } = opts;
       const pool = getBasePool();
       updateStarCount();
-      renderHeroSteals(pool);
+      renderHeroSteals(pool, animateHero);
       renderCityStrip(pool);
-      renderTableSection(pool);
+      renderTableSection(pool, { animateRows });
       if (!chartDrawer.classList.contains("hidden")) renderTrendChart();
     }
 
-    renderAll();
+    function boot() {
+      if (_isBooted) return;
+      _isBooted = true;
+      renderAll({ animateHero: false, animateRows: false });
+      Motion.init();
+    }
+
+    if (document.readyState === "loading") {
+      document.addEventListener("DOMContentLoaded", boot, { once: true });
+    } else {
+      boot();
+    }
   </script>
 </body>
 </html>
