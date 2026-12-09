@@ -80,11 +80,21 @@ HTML 報表頂部的毛玻璃推薦面板（見 [src/reporter.py](src/reporter.p
 .\.venv\Scripts\python.exe main.py --cities TYO SEL --no-email --open-report
 ```
 
-### 3. 完整掃描未來 120 天所有日韓城市（也可直接雙擊 `scripts\run_now.bat`）
+### 3. 完整掃描未來 120 天所有日韓城市（純本機，也可雙擊 `scripts\run_now.bat`）
 ```powershell
 .\.venv\Scripts\python.exe main.py --open-report
 ```
 報表會儲存於 `reports\latest.html`（互動式網頁）與 `reports\latest.csv`（Excel 可直接開啟）。
+
+### 4. 本機全量掃描 ＋ 一鍵同步雲端資料庫與 GitHub Pages 線上看板（也可雙擊 `scripts\run_and_sync.bat`）
+```powershell
+# 全流程：拉最新雲端 DB -> 本機掃描寄信 -> 上傳 DB -> 同步更新 GitHub Pages 線上看板
+powershell -ExecutionPolicy Bypass -File .\scripts\sync_and_run.ps1
+
+# 若剛已在本機跑完，只想立刻把 reports\latest.html 與 DB 同步上線（不重掃）
+powershell -ExecutionPolicy Bypass -File .\scripts\sync_and_run.ps1 -PublishOnly
+```
+> 需先安裝並登入 GitHub CLI（`gh auth login`）。此流程透過 Release `db-snapshot` 傳遞檔案並觸發 `.github/workflows/publish-pages.yml`，不產生多餘 Git commit、約 20 秒內完成線上看板更新。
 
 ---
 
