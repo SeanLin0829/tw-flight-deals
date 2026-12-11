@@ -1163,6 +1163,14 @@ th button.sort-btn:active { transform: translateY(1px); }
 .nowrap { white-space: nowrap; }
 .well-table th.num-col,
 .well-table td.num-col { text-align: right; white-space: nowrap; }
+.offers-table td.col-price { white-space: normal; }
+.offers-table td.col-price .price-fig { white-space: nowrap; }
+.offers-table td.col-price .cell-sub {
+  white-space: normal;
+  max-width: 24ch;
+  margin-left: auto;
+  line-height: 1.38;
+}
 
 .route-wrap { display: flex; align-items: flex-start; gap: var(--space-xs); min-width: 0; }
 .route-info { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2xs) var(--space-xs); min-width: 0; flex: 1; }
@@ -1450,6 +1458,11 @@ details.threshold-drawer .table-scroll { overflow-x: auto; }
   .strip-nav.next { right: 6px; }
   .dc-card { flex: 0 0 148px; }
   .more-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .offers-table th,
+  .offers-table td { padding: var(--space-sm) var(--space-2xs); }
+  .offers-table td.col-dates { white-space: normal; }
+  .offers-table td.col-price .cell-sub { max-width: 19ch; }
+  .compare-links { gap: var(--space-xs); }
 }
 @media (max-width: 52rem) {
   .mobile-sort-wrap { display: inline-flex; }
