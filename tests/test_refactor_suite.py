@@ -1448,6 +1448,8 @@ def test_reporter_price_google_pill_and_dusk_book_button(
     assert 'class="carrier-tag' in html
     assert 'class="compare-sep"' in html
     assert 'class="cell-sub cell-bare-note"' in html
+    assert 'class="cell-sub pto-meta"' in html
+    assert 'class="pto-dest-hol"' in html
     assert "border: 1px solid var(--color-well-btn-bd);" in html
     assert "background: var(--color-well-btn-hover);" in html
     assert "Google 偏低・近 62 天最低（平常不含行李 $6,990）" in html

@@ -1254,6 +1254,14 @@ th button.sort-btn:active { transform: translateY(1px); }
 
 .cell-main { font-weight: 600; color: var(--color-well-ink); }
 .cell-sub { font-size: var(--text-xs); color: var(--color-well-muted); margin-top: var(--space-2xs); }
+.pto-meta {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 1px;
+  line-height: 1.38;
+}
+.pto-dest-hol { white-space: nowrap; }
 
 .w-mark-s {
   display: inline-block;
@@ -1573,6 +1581,7 @@ details.threshold-drawer .table-scroll { overflow-x: auto; }
   .offers-table tbody tr td.col-airline { grid-column: 1 / 2; min-width: 0; }
   .offers-table tbody tr td.col-dates { grid-column: 1 / -1; }
   .offers-table tbody tr td.col-pto { grid-column: 1 / -1; }
+  .offers-table tbody tr td.col-pto .pto-meta { flex-direction: row; flex-wrap: wrap; gap: 0 4px; }
   .offers-table tbody tr td.col-actions {
     grid-column: 1 / -1;
     padding-top: var(--space-xs);
@@ -1598,6 +1607,7 @@ details.threshold-drawer .table-scroll { overflow-x: auto; }
   .route-title .cell-main { white-space: nowrap; }
   .offers-table tbody tr td.col-price .g-pill { white-space: normal; text-align: right; max-width: min(172px, 46vw); }
   .offers-table tbody tr td.col-price .cell-sub { max-width: min(172px, 46vw); }
+  .offers-table tbody tr td.col-pto .pto-dest-hol { white-space: normal; }
   .offers-table tbody tr td.col-actions .w-link { min-width: 96px; padding: 8px 12px; }
   .offers-table tbody tr td.col-actions .compare-links { gap: 4px; }
   .glass-toggle, .c-tab, .btn-primary, .btn-glass-outline { min-height: 44px; }
@@ -3966,7 +3976,10 @@ details.threshold-drawer .table-scroll { overflow-x: auto; }
           ? `<div><button class="expand-btn" type="button" data-group="${esc(gKey)}" aria-expanded="${isExp}">${isExp ? "收合日期" : `+${extraCount} 個日期`}</button></div>`
           : "";
 
-        const destHol = o.dest_holidays.length ? ` (${esc(o.dest_holidays[0])})` : "";
+        const ptoMetaParts = [];
+        if (holShort) ptoMetaParts.push(`<span class="nowrap">${esc(holShort)}</span>`);
+        if (o.dest_holidays.length) ptoMetaParts.push(`<span class="pto-dest-hol">(${esc(o.dest_holidays[0])})</span>`);
+        const ptoSub = ptoMetaParts.length ? `<div class="cell-sub pto-meta">${ptoMetaParts.join("")}</div>` : "";
         const slot = classifyDepSlot(o.depart_time);
         const timeMark = o.is_red_eye
           ? ` <span class="w-mark-outline">紅眼</span>`
@@ -4017,7 +4030,7 @@ details.threshold-drawer .table-scroll { overflow-x: auto; }
             </td>
             <td class="col-pto">
               <div class="cell-main nowrap">請 ${o.pto_days} 休 ${o.total_days}</div>
-              <div class="cell-sub">${esc(holShort)}${destHol}</div>
+              ${ptoSub}
             </td>
             <td class="col-price">
               <div class="price-head">
