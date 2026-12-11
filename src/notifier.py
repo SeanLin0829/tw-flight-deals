@@ -214,7 +214,7 @@ _DUSK_DEAL_EMAIL_TEMPLATE = _JINJA_ENV.from_string(
           <!-- Dusk Slate Header -->
           <div class="dusk-header" style="background:#1B1D24;border-top:3px solid #E8B88A;padding:22px 22px 18px;color:#F7F5F0;">
             <div style="font-size:11px;letter-spacing:1.4px;color:#E8B88A;font-weight:bold;text-transform:uppercase;margin-bottom:6px;">
-              TAIPEI → JP · KR FLIGHT BRIEF
+              TAIPEI → JP · KR · TH · VN FLIGHT BRIEF
             </div>
             <h1 style="margin:0 0 8px;font-size:20px;line-height:1.3;color:#F7F5F0;font-weight:700;">
               本日必搶精選 Top {{ cards|length }}
@@ -283,7 +283,7 @@ _DUSK_DEAL_EMAIL_TEMPLATE = _JINJA_ENV.from_string(
                     </div>
                     <div style="font-size:11px;color:#78716C;margin-top:3px;">
                       {% if c.bag_added > 0 %}
-                        含行李實付（裸價 ${{ "{:,}".format(c.bare_price) }}）
+                        含行李實付（不含行李 ${{ "{:,}".format(c.bare_price) }}）
                       {% else %}
                         已含免費托運行李
                       {% endif %}
@@ -323,7 +323,7 @@ _DUSK_DEAL_EMAIL_TEMPLATE = _JINJA_ENV.from_string(
               {% endif %}
             </div>
             <p style="margin:8px 0 12px;font-size:11px;color:#78716C;line-height:1.5;">
-              註：票價擷取自 Google Flights 即時含稅來回價；純廉航已計入估計來回 20kg 托運行李 TWD {{ "{:,}".format(baggage_fee) }}（真航空／Air Premia 依含行李口徑試算），實際價格以訂票頁為準。
+              註：票價擷取自 Google Flights 即時含稅來回價；純廉航已計入估計來回 20kg 托運行李 TWD {{ "{:,}".format(baggage_fee) }}（真航空／Air Premia 本身已含行李，不另加計），實際價格以訂票頁為準。
             </p>
           </div>
         </div>
@@ -361,7 +361,7 @@ _DUSK_DAILY_DIGEST_TEMPLATE = _JINJA_ENV.from_string(
         <div style="max-width:640px;margin:0 auto;background:#F5F3EE;border-radius:12px;overflow:hidden;border:1px solid #DDD8CE;text-align:left;">
           <div class="dusk-header" style="background:#1B1D24;border-top:3px solid #E8B88A;padding:22px 22px 18px;color:#F7F5F0;">
             <div style="font-size:11px;letter-spacing:1.4px;color:#E8B88A;font-weight:bold;text-transform:uppercase;margin-bottom:6px;">
-              TAIPEI → JP · KR DAILY DIGEST
+              TAIPEI → JP · KR · TH · VN DAILY DIGEST
             </div>
             <h1 style="margin:0 0 6px;font-size:20px;line-height:1.3;color:#F7F5F0;font-weight:700;">
               今日票價日報｜暫無新破盤神票
@@ -481,7 +481,7 @@ _DUSK_TEST_EMAIL_TEMPLATE = _JINJA_ENV.from_string(
       <h2 style="margin:0;color:#E8B88A;font-size:18px;">Gmail 通知連線測試成功</h2>
     </div>
     <div style="padding:18px 24px;color:#1C1917;font-size:13.5px;line-height:1.6;">
-      <p style="margin:0 0 8px;">您的台北出發日韓便宜機票監控工具已可正常透過 Gmail 寄出 Dusk 風格快報、每日日報與系統異常告警。</p>
+      <p style="margin:0 0 8px;">您的台北出發日韓泰越便宜機票監控工具已可正常透過 Gmail 寄出 Dusk 風格快報、每日日報與系統異常告警。</p>
       {% if report_web_url %}
       <p style="margin:10px 0;"><a href="{{ report_web_url }}" style="color:#9A4D1C;font-weight:700;">測試開啟線上互動看板 →</a></p>
       {% endif %}
@@ -598,7 +598,7 @@ def render_daily_digest_email_html(
     has_attachment: bool = False,
     report_web_url: str = "",
 ) -> str:
-    """渲染無新神票時的 Dusk 風格簡短日報 HTML（7 城市最新底價總覽）。"""
+    """渲染無新神票時的 Dusk 風格簡短日報 HTML（各城市最新底價總覽）。"""
     web_url = _sanitize_url(report_web_url) if report_web_url else ""
     if web_url == "#":
         web_url = ""
@@ -682,7 +682,7 @@ def send_deal_alert_email(
     ).strip()
 
     plain_lines = [
-        f"台北出發日韓必搶機票精選 Top {len(featured)}（請假 ≤ {config.alerts.email_max_pto_days} 天）：",
+        f"台北出發日韓泰越必搶機票精選 Top {len(featured)}（請假 ≤ {config.alerts.email_max_pto_days} 天）：",
         "",
     ]
     for d in featured:
@@ -825,7 +825,7 @@ def send_test_email(config: AppConfig) -> bool:
     if web_url == "#":
         web_url = ""
     subject = f"{config.alerts.email_subject_prefix} Gmail 通知連線測試成功"
-    plain_body = f"恭喜！台北飛日韓便宜機票監控工具的 Gmail 通知功能已設定完成。\n測試時間：{now_str}"
+    plain_body = f"恭喜！台北飛日韓泰越便宜機票監控工具的 Gmail 通知功能已設定完成。\n測試時間：{now_str}"
     html_body = _DUSK_TEST_EMAIL_TEMPLATE.render(sent_at=now_str, report_web_url=web_url)
     return _send_smtp(
         sender=config.email.sender,

@@ -1,6 +1,6 @@
 ﻿<#
 .SYNOPSIS
-    本機一鍵執行台北飛日韓機票掃描，自動同步資料庫至 GitHub Release 與更新 GitHub Pages 線上看板，
+    本機一鍵執行台北飛日韓泰越機票掃描，自動同步資料庫至 GitHub Release 與更新 GitHub Pages 線上看板，
     並支援無人值守（BIOS 定時開機免密碼自動進桌面後，若連續閒置未操作）時自動安全關機。
 .DESCRIPTION
     流程：
@@ -145,7 +145,7 @@ function Invoke-UnattendedShutdownIfSafe {
     $cancelled = $false
     try {
         $wshell = New-Object -ComObject WScript.Shell
-        $prompt = "台北飛日韓機票監控已完成掃描與雲端同步！`n`n偵測到您已超過 $MinIdleMinutes 分鐘未操作電腦，系統將於 $safeDelay 秒後自動關機。`n`n若您正在使用或看影片，請點選「取消」即可中止關機。"
+        $prompt = "台北飛日韓泰越機票監控已完成掃描與雲端同步！`n`n偵測到您已超過 $MinIdleMinutes 分鐘未操作電腦，系統將於 $safeDelay 秒後自動關機。`n`n若您正在使用或看影片，請點選「取消」即可中止關機。"
         # 1 = OK/Cancel, 48 = Exclamation icon, 4096 = SystemModal (最上層顯示)
         $resp = $wshell.Popup($prompt, $safeDelay, "機票監控自動關機倒數", 1 + 48 + 4096)
         # 回傳值：2 = 按下「取消」、-1 = 倒數逾時無人回應、1 = 按下「確定」

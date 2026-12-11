@@ -983,7 +983,7 @@ def test_price_insights_scope_guard_fsc_breakthrough_and_high_warning(
 
     # 驗證 A：沖繩廉航獲得 Google 背書；同日沖繩華航絕不被亂貼廉航基準
     assert "Google 偏低" in by_name[("OKA", "樂桃航空")].google_insight_note
-    assert "平常裸價 $7,152" in by_name[("OKA", "樂桃航空")].google_insight_note
+    assert "平常不含行李 $7,152" in by_name[("OKA", "樂桃航空")].google_insight_note
     assert by_name[("OKA", "中華航空")].google_insight_note == ""
     assert by_name[("OKA", "中華航空")].is_google_fsc_breakthrough is False
 
@@ -1303,4 +1303,109 @@ def test_task_level_six_sharding_backfill_reduction_and_low_coverage_guard(
     )
     assert summary_low.status == "degraded"
     assert latest_file.read_text(encoding="utf-8") == "KEEP_GOOD_LATEST"
+
+
+def test_reporter_clarify_copy_and_payload_metadata(
+    sample_config: AppConfig,
+    tmp_db: FlightDatabase,
+) -> None:
+    cal = HolidayCalendar(sample_config.holidays, years=[2026, 2027])
+    offer = make_offer(airline_name="台灣虎航", carrier_type="lcc", price=5500, depart_time="19:15")
+    res = evaluate_offers([offer], config=sample_config, calendar=cal, db=tmp_db)
+    # 傳入 naive datetime 也須正規化為含 +08:00 偏移之精確至秒 ISO 字串
+    gen_at = datetime(2026, 12, 11, 10, 30, 15, 123456)
+    html_path, _ = generate_reports(
+        res,
+        reports_dir=sample_config.paths.reports_dir,
+        long_weekends=[],
+        generated_at=gen_at,
+        config=sample_config,
+        update_latest=False,
+    )
+    html = html_path.read_text(encoding="utf-8")
+    assert "計價、行李估計與折數怎麼算？" in html
+    assert "口徑" not in html
+    assert "裸價" not in html
+    assert 'id="well-btn-baggage"' in html
+    assert 'id="active-filters-bar"' in html
+    assert 'id="stale-badge"' in html
+    assert "各城市特價判定門檻（來回含稅不含行李價上限）" in html
+    assert "(config.yaml)" not in html
+    assert "未來四個月廉航與傳航最低票價走勢圖" in html
+    assert "城市代表攝影圖源：" in html
+    assert "City photographs:" not in html
+    assert "2026-12-11T10:30:15+08:00" in html
+
+
+def test_reporter_harden_controls_a11y_and_empty_hero(
+    sample_config: AppConfig,
+    tmp_db: FlightDatabase,
+) -> None:
+    cal = HolidayCalendar(sample_config.holidays, years=[2026, 2027])
+    offer = make_offer(airline_name="台灣虎航", carrier_type="lcc", price=5500, depart_time="19:15")
+    res = evaluate_offers([offer], config=sample_config, calendar=cal, db=tmp_db)
+    lws = cal.find_tw_long_weekends(date(2026, 12, 11), date(2027, 4, 1))
+
+    html_with_lw, _ = generate_reports(
+        res,
+        reports_dir=sample_config.paths.reports_dir,
+        long_weekends=lws,
+        config=sample_config,
+        update_latest=False,
+    )
+    html = html_with_lw.read_text(encoding="utf-8")
+    # F2: 動態口徑節點
+    assert 'id="hero-meta-redeye"' in html
+    assert 'id="price-col-label"' in html
+    assert 'id="well-status-hint"' in html
+    # F3: 單選檢視範圍 Segmented Control
+    assert 'class="seg-control"' in html
+    assert 'id="chip-deals"' in html
+    assert 'id="chip-inv"' in html
+    assert 'id="chip-all"' in html
+    # F8: 空狀態容器與隱藏目標
+    assert 'id="offers-table-wrap"' in html
+    assert 'id="offers-pager"' in html
+    assert 'data-empty-action' in html
+    # F11: URL Hash 同步與分享鈕
+    assert 'id="btn-share-link"' in html
+    assert "buildHashString" in html
+    assert "hashchange" in html
+    # F12: Skip Link、aria-sort、連假抽屜 ARIA、走勢圖節點 aria-label
+    assert 'class="skip-link" href="#flight-explorer"' in html
+    assert 'id="flight-explorer" tabindex="-1"' in html
+    assert 'aria-sort="ascending"' in html
+    assert 'id="chip-hol" class="w-chip" type="button" aria-pressed="false" aria-expanded="false" aria-controls="holiday-drawer"' in html
+    assert 'id="trend-svg" class="chart-svg" viewBox="0 0 980 240" role="group"' in html
+    assert 'role="img" tabindex="0" aria-label=' in html
+    # F13 & F15: 焦點歸還、分頁捲頂、Top-3 收藏星號與動態標題
+    assert "focusRestore" in html
+    assert "scrollToExplorerTop" in html
+    assert "gr-star-btn" in html
+    assert "暫無符合條件的推薦班次" in html
+    # Polish: Noto Sans TC、color-scheme: light、無彩色 dark-glow、高對比星號與快捷鍵
+    assert "Noto+Sans+TC:wght@400;500;600;700" in html
+    assert "color-scheme: light;" in html
+    assert "oklch(78% 0.10 274 / 0.55)" not in html
+    assert "oklch(83% 0.10 62 / 0.36)" not in html
+    assert "--color-well-star:" in html
+    assert "flashPrice" in html
+    assert 'e.isComposing || e.keyCode === 229' in html
+    assert 'e.key === "Escape"' in html
+
+    # 無連假資料與 0 筆航班時，#chip-hol 不可指向不存在的 #holiday-drawer，且報表可正常產出
+    empty_res = evaluate_offers([], config=sample_config, calendar=cal, db=tmp_db)
+    html_no_lw, _ = generate_reports(
+        empty_res,
+        reports_dir=sample_config.paths.reports_dir,
+        long_weekends=[],
+        config=sample_config,
+        update_latest=False,
+    )
+    html2 = html_no_lw.read_text(encoding="utf-8")
+    assert 'id="holiday-drawer"' not in html2
+    assert 'aria-controls="holiday-drawer"' not in html2
+    assert '"offers":[]' in html2
+
+
 

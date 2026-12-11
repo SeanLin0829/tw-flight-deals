@@ -40,19 +40,23 @@ _AIRLINE_RULES: list[tuple[tuple[str, ...], str, str, str, int, float]] = [
     (("eva air", "長榮"), "BR", "長榮航空", "fsc", 23, 0.0),
     (("china airlines", "中華航空", "華航"), "CI", "中華航空", "fsc", 23, 0.0),
     (("starlux", "星宇"), "JX", "星宇航空", "fsc", 23, 0.0),
+    (("mandarin airlines", "華信"), "AE", "華信航空", "fsc", 23, 0.0),
+    (("uni air", "uni airways", "立榮"), "B7", "立榮航空", "fsc", 23, 0.0),
     # --- 韓國傳統航空（注意：asiana 置於 ana 之前，且英文採詞界比對） ---
     (("korean air", "大韓航空", "大韓"), "KE", "大韓航空", "fsc", 23, 0.0),
     (("asiana", "韓亞航空", "韓亞"), "OZ", "韓亞航空", "fsc", 23, 0.0),
     # --- 日本傳統航空 ---
-    (("japan airlines", "japan transocean", "jal", "日本航空", "日本越洋", "日航"), "JL", "日本航空", "fsc", 23, 0.0),
+    (("japan airlines", "japan transocean", "jta", "jal", "日本航空", "日本越洋", "日航"), "JL", "日本航空", "fsc", 23, 0.0),
     (("all nippon", "ana", "全日空"), "NH", "全日空", "fsc", 23, 0.0),
     # --- 其他直飛/第五航權傳統航空 ---
     (("cathay pacific", "國泰"), "CX", "國泰航空", "fsc", 23, 0.0),
     (("singapore airlines", "新加坡航空"), "SQ", "新加坡航空", "fsc", 25, 0.0),
-    (("thai airways", "泰國航空"), "TG", "泰國航空", "fsc", 23, 0.0),
+    (("thai airways", "泰國國際航空", "泰國航空", "泰航"), "TG", "泰國航空", "fsc", 23, 0.0),
+    (("bangkok airways", "曼谷航空"), "PG", "曼谷航空", "fsc", 20, 0.0),
     (("malaysia airlines", "馬來西亞航空"), "MH", "馬來西亞航空", "fsc", 20, 0.0),
     (("philippine airlines", "菲律賓航空"), "PR", "菲律賓航空", "fsc", 23, 0.0),
     (("vietnam airlines", "越南航空"), "VN", "越南航空", "fsc", 23, 0.0),
+    (("bamboo airways", "越竹"), "QH", "越竹航空", "fsc", 20, 0.0),
     (("klm", "荷蘭皇家"), "KL", "荷蘭皇家航空", "fsc", 23, 0.0),
     (("united", "聯合航空"), "UA", "聯合航空", "fsc", 23, 0.0),
     # --- 含免費托運之韓系 LCC / 混合航空 (HSC) ---
@@ -73,7 +77,9 @@ _AIRLINE_RULES: list[tuple[tuple[str, ...], str, str, str, int, float]] = [
     (("airasia x", "thai airasia", "airasia", "亞航", "亞洲航空"), "AK", "亞洲航空", "lcc", 0, 1.0),
     (("thai lion", "泰國獅航", "泰獅", "獅航", "獅子航空"), "SL", "泰國獅子航空", "lcc", 0, 1.0),
     (("batik air", "峇迪"), "OD", "峇迪航空", "lcc", 0, 1.0),
-    (("thai vietjet", "vietjet", "越捷"), "VZ", "越捷航空", "lcc", 0, 1.0),
+    (("thai vietjet", "thai vietjetair", "泰國越捷", "泰越捷"), "VZ", "泰國越捷航空", "lcc", 0, 1.0),
+    (("vietjet", "vietjetair", "越捷"), "VJ", "越捷航空", "lcc", 0, 1.0),
+    (("vietravel airlines", "vietravel", "越旅"), "VU", "越旅航空", "lcc", 0, 1.0),
     (("hk express", "香港快運"), "UO", "香港快運", "lcc", 0, 1.0),
     (("greater bay", "大灣區航空"), "HB", "大灣區航空", "lcc", 0, 1.0),
     (("zipair",), "ZG", "ZIPAIR", "lcc", 0, 1.0),
@@ -132,6 +138,9 @@ def classify_airline(raw_name: str) -> AirlineInfo:
 
     for part in parts:
         lower = part.lower()
+        # Google Flights 常將泰國航空簡寫為 "THAI"，僅精準等於時正規化，避免誤中 Thai Lion / Thai AirAsia / Thai Vietjet
+        if lower == "thai":
+            lower = "thai airways"
         hit: tuple[str, str, str, int, float] | None = None
         for keywords, code, display_name, ctype, bag_kg, bag_mult in _AIRLINE_RULES:
             if any(_keyword_matches(kw, lower) for kw in keywords):

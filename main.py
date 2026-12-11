@@ -1,4 +1,4 @@
-"""台北出發日韓便宜機票監控工具 - 精簡 CLI 主程式入口。"""
+"""台北出發日韓泰越便宜機票監控工具 - 精簡 CLI 主程式入口。"""
 
 from __future__ import annotations
 
@@ -245,7 +245,7 @@ def run_scan(args: argparse.Namespace) -> int:
 
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
-        description="台北（松山／桃園）出發日韓便宜機票監控工具",
+        description="台北（松山／桃園）出發日韓泰越便宜機票監控工具",
     )
     parser.add_argument("--config", type=str, default=None, help="指定 config.yaml 路徑")
     parser.add_argument(

@@ -431,7 +431,7 @@ def run_fetch_only(
     total_queries = len(tasks)
     shard_tag = f"（分片 {shard_index + 1}/{shard_total}）" if shard_total > 1 else ""
     logger.info(
-        "開始掃描日韓機票%s：%d 個城市，共計 %d 次查詢（請假 ≤ %d 天，排除紅眼：%s）...",
+        "開始掃描日韓泰越機票%s：%d 個城市，共計 %d 次查詢（請假 ≤ %d 天，排除紅眼：%s）...",
         shard_tag,
         city_cnt,
         total_queries,

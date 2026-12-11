@@ -125,6 +125,9 @@ def _compute_percentile_rank(value: int, sorted_pool: list[int]) -> int:
     return int(round(((le_count - 1) / (len(sorted_pool) - 1)) * 100))
 
 
+_GOOGLE_62D_HIGH_TAG = "近 62 天高檔"
+
+
 def _evaluate_google_insight(
     *,
     offer: FlightOffer,
@@ -161,13 +164,13 @@ def _evaluate_google_insight(
     note = ""
     if scope_aligned:
         ref_suffix = (
-            f"（平常裸價 ${ins.typical_price:,}）"
+            f"（平常不含行李 ${ins.typical_price:,}）"
             if ins.typical_price > 0
-            else f"（區間下緣裸價 ${ins.range_low:,}）"
+            else f"（區間下緣不含行李 ${ins.range_low:,}）"
         )
         if is_fsc_breakthrough:
             if has_lcc_on_route:
-                note = f"傳航打穿 Google 典型低價（區間下緣裸價 ${ins.range_low:,}）"
+                note = f"傳航打穿 Google 典型低價（區間下緣不含行李 ${ins.range_low:,}）"
             elif is_62d_low:
                 note = f"Google 偏低・近 62 天最低{ref_suffix}"
             else:
@@ -185,7 +188,7 @@ def _evaluate_google_insight(
             and offer.price > int(round(ins.hist_62d_min * 1.10))
         ):
             # 反向防雷：即使略低於 Google 平均，若已逼近 62 天高點則誠實提醒
-            note = f"近 62 天高檔（低點曾見裸價 ${ins.hist_62d_min:,}）"
+            note = f"{_GOOGLE_62D_HIGH_TAG}（低點曾見不含行李 ${ins.hist_62d_min:,}）"
 
     return (
         ins.price_level,
@@ -214,8 +217,9 @@ def _classify_tier(
     is_plunge: bool,
     is_evening: bool = False,
     is_google_fsc_breakthrough: bool = False,
+    is_google_62d_high: bool = False,
 ) -> str:
-    """統一 S / A / B / none 評級規則（嚴格受 is_below_threshold 價格天花板約束，且過濾貼邊廉航與 18:00 後晚去搶佔 S 級）。"""
+    """統一 S / A / B / none 評級規則（嚴格受 is_below_threshold 價格天花板約束，且過濾貼邊廉航、18:00 後晚去與近 62 天高檔搶佔 S 級）。"""
     # 避免農曆春節等天價連假拉高中位數，導致僅低於門檻 1~2 百元的普通票誤判為 S 級必搶
     has_meaningful_margin = savings_vs_threshold >= 800 or threshold_drop_ratio >= 0.10
     meets_s_criteria = is_below_threshold and (
@@ -233,8 +237,8 @@ def _classify_tier(
         or is_plunge
     )
     if meets_s_criteria:
-        # 18:00 後起飛的晚去班次不得搶佔 S 級必搶（降為 A 級，避免擠掉早去／午去黃金班）
-        return "A" if is_evening else "S"
+        # 18:00 後起飛的晚去班次或 Google 反向防雷「近 62 天高檔」均不得搶佔 S 級必搶（降為 A 級）
+        return "A" if (is_evening or is_google_62d_high) else "S"
     if is_below_threshold and (save_pct >= 15 or inv_bag >= 1000):
         return "A"
     if is_deal:
@@ -260,7 +264,7 @@ def _build_highlight_tags(
     if tier == "S":
         tags.append("S 級必搶")
     if is_below_threshold and inv_bare > 0:
-        target = f"{inv_lcc_airline}裸價" if inv_lcc_airline else "廉航裸價"
+        target = f"{inv_lcc_airline}不含行李" if inv_lcc_airline else "廉航不含行李"
         tags.append(f"比{target}省 ${inv_bare:,}")
     elif is_below_threshold and inv_bag >= 1000:
         target = f"{inv_lcc_airline}含行李" if inv_lcc_airline else "廉航含行李"
@@ -537,6 +541,7 @@ def evaluate_offers(
         is_deal = is_below_threshold or anomaly_promoted
 
         is_evening = is_evening_departure(offer.depart_time)
+        is_g_62d_high = _GOOGLE_62D_HIGH_TAG in g_note
         tier = _classify_tier(
             is_below_threshold=is_below_threshold,
             is_deal=is_deal,
@@ -552,6 +557,7 @@ def evaluate_offers(
             is_plunge=is_plunge,
             is_evening=is_evening,
             is_google_fsc_breakthrough=is_g_fsc_breakthrough,
+            is_google_62d_high=is_g_62d_high,
         )
         tier_bare = _classify_tier(
             is_below_threshold=is_below_threshold,
@@ -568,6 +574,7 @@ def evaluate_offers(
             is_plunge=is_plunge,
             is_evening=is_evening,
             is_google_fsc_breakthrough=is_g_fsc_breakthrough,
+            is_google_62d_high=is_g_62d_high,
         )
 
         tags = _build_highlight_tags(
@@ -584,9 +591,10 @@ def evaluate_offers(
             is_google_62d_low=is_g_62d_low,
         )
 
-        # 三層去噪漏斗：請假 ≤ 上限 + 強訊號（收緊傳航倒贏至 ≥ 1,000 或裸價倒贏；支援傳航打穿 Google 典型低價）
+        # 三層去噪漏斗：請假 ≤ 上限 + 強訊號（收緊傳航倒贏至 ≥ 1,000 或裸價倒贏；支援傳航打穿 Google 典型低價；近 62 天高檔不推必搶）
         is_strong_signal = bool(
             (not is_unknown)
+            and (not is_g_62d_high)
             and (
                 (
                     is_below_threshold

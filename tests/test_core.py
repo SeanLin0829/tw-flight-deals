@@ -11,7 +11,7 @@ from src.analyzer import evaluate_offers
 from src.calendar_utils import HolidayCalendar, translate_dest_holiday
 from src.config_loader import load_config
 from src.database import FlightDatabase
-from src.fetcher import FlightOffer, parse_google_flights_html
+from src.fetcher import FlightOffer, GoogleFlightsFetcher, PriceInsights, parse_google_flights_html
 from src.notifier import (
     build_email_message,
     parse_recipients,
@@ -20,7 +20,7 @@ from src.notifier import (
     select_city_floors_for_digest,
     select_top_deals_for_email,
 )
-from src.reporter import classify_departure_slot, generate_reports
+from src.reporter import CITY_PHOTOS, classify_departure_slot, generate_reports
 
 
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
@@ -544,4 +544,295 @@ def test_email_top_deals_pto_cap_daily_digest_and_report_features(tmp_path: Path
     assert parts[0].get_content_type() == "multipart/alternative"
     assert parts[1].get_filename() == "tw_flight_deals_test.html"
     decoded = parts[1].get_payload(decode=True).decode("utf-8")
-    assert "台北飛日韓特價機票" in decoded
+    assert "台北飛日韓泰越特價機票" in decoded
+
+
+def test_th_vn_holidays_and_translation() -> None:
+    cfg = load_config(PROJECT_ROOT / "config.yaml")
+    cal = HolidayCalendar(cfg.holidays, years=[2026, 2027])
+
+    assert translate_dest_holiday("Songkran Festival", "TH") == "泰國潑水節"
+    assert translate_dest_holiday("Songkran Festival (in lieu)", "TH") == "泰國潑水節補假"
+    assert translate_dest_holiday("Lunar New Year", "VN") == "越南春節初一"
+    assert translate_dest_holiday("Hung Kings' Commemoration Day (observed)", "VN") == "越南雄王祭祖日補假"
+
+    th_trip = cal.classify_trip(date(2027, 4, 12), date(2027, 4, 16), "TH")
+    assert any("泰國潑水節" in h for h in th_trip.dest_holidays)
+
+    vn_trip = cal.classify_trip(date(2027, 2, 5), date(2027, 2, 9), "VN")
+    assert any("越南春節" in h for h in vn_trip.dest_holidays)
+
+
+def test_th_vn_and_jta_airline_classification() -> None:
+    assert classify_airline("JTA").carrier_type == "fsc"
+    assert classify_airline("JTA").code == "JL"
+    assert classify_airline("THAI").code == "TG"
+    assert classify_airline("THAI").carrier_type == "fsc"
+    assert classify_airline("泰國國際航空").code == "TG"
+    assert classify_airline("泰國國際航空").carrier_type == "fsc"
+    assert classify_airline("泰航").code == "TG"
+    assert classify_airline("Thai Lion Air").code == "SL"
+    assert classify_airline("Thai Lion Air").carrier_type == "lcc"
+    assert classify_airline("Thai Vietjet Air").code == "VZ"
+    assert classify_airline("Thai Vietjet Air").carrier_type == "lcc"
+    assert classify_airline("Thai VietJetAir").code == "VZ"
+    assert classify_airline("VietJet Air").code == "VJ"
+    assert classify_airline("VietJet Air").carrier_type == "lcc"
+    assert classify_airline("VietJetAir").code == "VJ"
+    assert classify_airline("Bamboo Airways").carrier_type == "fsc"
+    assert classify_airline("Bangkok Airways").carrier_type == "fsc"
+    assert classify_airline("Vietravel Airlines").carrier_type == "lcc"
+    assert classify_airline("華信航空").carrier_type == "fsc"
+    assert classify_airline("立榮航空").carrier_type == "fsc"
+    assert classify_airline("UNI Airways").code == "B7"
+    assert classify_airline("UNI Airways").carrier_type == "fsc"
+
+
+def test_fetcher_rotates_session_every_n_requests(monkeypatch) -> None:
+    import src.fetcher as fetcher_mod
+
+    cfg = load_config(PROJECT_ROOT / "config.yaml")
+    default_fetcher = GoogleFlightsFetcher(cfg, warmup_session=False)
+    assert default_fetcher._session_rotate_every == 200
+
+    created: list[dict] = []
+
+    class FakeResp:
+        status_code = 200
+        text = "<html></html>"
+
+    class FakeClient:
+        def __init__(self, **kwargs):
+            self.kwargs = kwargs
+            self.closed = False
+            created.append({"client": self, "profile": (kwargs.get("impersonate"), kwargs.get("impersonate_os"))})
+
+        def get(self, url, params=None, headers=None):
+            return FakeResp()
+
+        def close(self):
+            self.closed = True
+
+    class FakeQuery:
+        def params(self):
+            return {"q": "test"}
+
+    monkeypatch.setattr(fetcher_mod, "_PRIMP_CLIENT_CLS", FakeClient)
+
+    # 1) N=3：第 1~3 筆共重用 Client #1；第 4 筆才關閉舊 Client、重建 Client #2 並切換指紋
+    fetcher = GoogleFlightsFetcher(cfg, warmup_session=False, session_rotate_every=3)
+    for _ in range(3):
+        fetcher._default_fetch_html(FakeQuery())
+    assert len(created) == 1
+    assert fetcher._client_epoch == 0
+    assert not created[0]["client"].closed
+
+    fetcher._default_fetch_html(FakeQuery())
+    assert len(created) == 2
+    assert fetcher._client_epoch == 1
+    assert created[0]["client"].closed
+    assert created[1]["profile"] != created[0]["profile"]
+
+    # 2) _invalidate_all_clients() 會歸零計數，使重建後需再滿 3 筆才輪換
+    fetcher._invalidate_all_clients()
+    assert fetcher._requests_since_rotate == 0
+    for _ in range(3):
+        fetcher._default_fetch_html(FakeQuery())
+    assert len(created) == 3  # 僅為 invalidate 後建的 Client #3，尚未再次觸發輪換
+
+    # 3) 邊界 N=1：第 1 筆不應誤觸輪換，第 2 筆才輪換
+    created.clear()
+    f1 = GoogleFlightsFetcher(cfg, warmup_session=False, session_rotate_every=1)
+    f1._default_fetch_html(FakeQuery())
+    assert f1._client_epoch == 0 and len(created) == 1
+    f1._default_fetch_html(FakeQuery())
+    assert f1._client_epoch == 1 and len(created) == 2 and created[0]["client"].closed
+
+
+def test_report_includes_th_vn_country_payload_and_photos(tmp_path: Path) -> None:
+    cfg = load_config(PROJECT_ROOT / "config.yaml")
+    for city in ("曼谷", "胡志明市", "河內"):
+        assert city in CITY_PHOTOS and CITY_PHOTOS[city]["url"].startswith("https://")
+
+    cal = HolidayCalendar(cfg.holidays, years=[2026, 2027])
+    db = FlightDatabase(tmp_path / "test.db")
+    offers = [
+        FlightOffer(
+            origin="TPE",
+            dest="BKK",
+            dest_city_code="BKK",
+            dest_city_name="曼谷",
+            dest_country="TH",
+            depart_date=date(2027, 1, 14),
+            return_date=date(2027, 1, 18),
+            airline_code="JX",
+            airline_name="星宇航空",
+            airline_raw="STARLUX Airlines",
+            carrier_type="fsc",
+            price=8800,
+            currency="TWD",
+            depart_time="10:30",
+            arrival_time="13:20",
+            duration_minutes=230,
+            stops=0,
+            is_best=True,
+            booking_url="https://www.google.com/travel/flights?tfs=mockbkk",
+        ),
+        FlightOffer(
+            origin="TPE",
+            dest="SGN",
+            dest_city_code="SGN",
+            dest_city_name="胡志明市",
+            dest_country="VN",
+            depart_date=date(2027, 1, 14),
+            return_date=date(2027, 1, 18),
+            airline_code="VJ",
+            airline_name="越捷航空",
+            airline_raw="VietJet Air",
+            carrier_type="lcc",
+            price=4200,
+            currency="TWD",
+            depart_time="09:15",
+            arrival_time="11:45",
+            duration_minutes=210,
+            stops=0,
+            is_best=True,
+            booking_url="https://www.google.com/travel/flights?tfs=mocksgn",
+            baggage_multiplier=1.0,
+        ),
+    ]
+    analysis = evaluate_offers(offers, config=cfg, calendar=cal, db=db, record_to_db=False)
+    html_path, _ = generate_reports(
+        analysis,
+        reports_dir=tmp_path / "reports",
+        long_weekends=[],
+        config=cfg,
+        update_latest=False,
+    )
+    html = html_path.read_text(encoding="utf-8")
+    assert 'id="country-tabs"' in html
+    assert 'id="strip-prev"' in html
+    assert 'id="strip-next"' in html
+
+    marker = '<script id="flight-data" type="application/json">'
+    start = html.index(marker) + len(marker)
+    end = html.index("</script>", start)
+    payload = json.loads(html[start:end])
+    countries = {t[11] for t in payload["trips"]}
+    assert countries == {"TH", "VN"}
+
+
+def test_google_62d_high_demotes_s_tier_to_a(tmp_path: Path) -> None:
+    cfg = load_config(PROJECT_ROOT / "config.yaml")
+    cal = HolidayCalendar(cfg.holidays, years=[2026, 2027])
+    db = FlightDatabase(tmp_path / "high_guard.db")
+
+    # 兩筆皆為胡志明市傳航、元旦連假（門檻 11,500）、早班 07:45、裸價 8,200（低於門檻 28.7% -> 原本必拿 S 級）
+    high_offer = FlightOffer(
+        origin="TPE",
+        dest="SGN",
+        dest_city_code="SGN",
+        dest_city_name="胡志明市",
+        dest_country="VN",
+        depart_date=date(2027, 1, 2),
+        return_date=date(2027, 1, 5),
+        airline_code="VN",
+        airline_name="越南航空",
+        airline_raw="Vietnam Airlines",
+        carrier_type="fsc",
+        price=8200,
+        currency="TWD",
+        depart_time="07:45",
+        arrival_time="10:25",
+        duration_minutes=220,
+        stops=0,
+        is_best=True,
+        booking_url="https://www.google.com/travel/flights?tfs=mockhigh",
+        price_insights=PriceInsights(
+            price_level=2,
+            current_low=8200,
+            typical_price=8500,
+            range_low=7200,
+            range_high=9200,
+            hist_62d_min=6500,
+            hist_62d_median=7600,
+            hist_62d_max=8300,
+            hist_62d_points=60,
+        ),
+    )
+    # 加上同檔期廉航裸價 8,000（含行李 10,200），讓傳航 8,200 同時滿足「傳航含行李倒贏 2,000」，
+    # 驗證高檔護欄連帶擋掉 is_strong_signal / deals_to_notify 穿透
+    lcc_offer = FlightOffer(
+        origin="TPE",
+        dest="SGN",
+        dest_city_code="SGN",
+        dest_city_name="胡志明市",
+        dest_country="VN",
+        depart_date=date(2027, 1, 2),
+        return_date=date(2027, 1, 5),
+        airline_code="VJ",
+        airline_name="越捷航空",
+        airline_raw="VietJet Air",
+        carrier_type="lcc",
+        price=8000,
+        currency="TWD",
+        depart_time="09:00",
+        arrival_time="11:30",
+        duration_minutes=210,
+        stops=0,
+        is_best=False,
+        booking_url="https://www.google.com/travel/flights?tfs=mocklcc",
+        baggage_multiplier=1.0,
+    )
+    normal_offer = FlightOffer(
+        origin="TPE",
+        dest="SGN",
+        dest_city_code="SGN",
+        dest_city_name="胡志明市",
+        dest_country="VN",
+        depart_date=date(2027, 1, 2),
+        return_date=date(2027, 1, 5),
+        airline_code="BR",
+        airline_name="長榮航空",
+        airline_raw="EVA Air",
+        carrier_type="fsc",
+        price=8200,
+        currency="TWD",
+        depart_time="08:00",
+        arrival_time="10:40",
+        duration_minutes=220,
+        stops=0,
+        is_best=True,
+        booking_url="https://www.google.com/travel/flights?tfs=mocknorm",
+        price_insights=PriceInsights(
+            price_level=2,
+            current_low=8000,
+            typical_price=8800,
+            range_low=7500,
+            range_high=10500,
+            hist_62d_min=7000,
+            hist_62d_median=8600,
+            hist_62d_max=10800,
+            hist_62d_points=60,
+        ),
+    )
+
+    result = evaluate_offers([high_offer, lcc_offer, normal_offer], config=cfg, calendar=cal, db=db, record_to_db=False)
+    by_air = {e.offer.airline_name: e for e in result.evaluated_offers}
+
+    vn = by_air["越南航空"]
+    assert "近 62 天高檔" in vn.google_insight_note
+    assert vn.fsc_inversion_diff == 2000
+    assert vn.tier == "A"
+    assert vn.tier_bare == "A"
+    assert "S 級必搶" not in vn.highlight_tags
+    assert vn.is_strong_signal is False
+    assert vn.should_notify is False
+
+    br = by_air["長榮航空"]
+    assert "近 62 天高檔" not in br.google_insight_note
+    assert br.tier == "S"
+    assert br.tier_bare == "S"
+    assert br.is_strong_signal is True
+    assert br.should_notify is True
+    assert [d.offer.airline_name for d in result.deals_to_notify] == ["長榮航空"]

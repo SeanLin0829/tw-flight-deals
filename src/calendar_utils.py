@@ -1,4 +1,4 @@
-"""台灣與日韓假日／連假判斷、請假天數 (PTO) 計算與分城市智慧日期組合規劃器。"""
+"""台灣與日韓泰越假日／連假判斷、請假天數 (PTO) 計算與分城市智慧日期組合規劃器。"""
 
 from __future__ import annotations
 
@@ -31,7 +31,7 @@ class TripCalendarInfo:
     holiday_label: str          # 例如 "平日"、"週末"、"農曆春節連假"、"228連假"
     pto_days: int               # 行程中需請假的台灣上班日數
     tw_holidays: list[str]      # 涵蓋的台灣國定假日名稱
-    dest_holidays: list[str]    # 涵蓋的目的地 (日/韓) 國定假日名稱
+    dest_holidays: list[str]    # 涵蓋的目的地 (日/韓/泰/越) 國定假日名稱
 
     @property
     def trip_category_zh(self) -> str:
@@ -44,7 +44,7 @@ class TripCalendarInfo:
 
 
 class HolidayCalendar:
-    """整合台灣、日本、韓國國定假日與自訂連假／補班日。"""
+    """整合台灣、日本、韓國、泰國、越南國定假日與自訂連假／補班日。"""
 
     def __init__(self, holidays_cfg: HolidaysConfig, years: list[int] | None = None) -> None:
         self.cfg = holidays_cfg
@@ -54,8 +54,12 @@ class HolidayCalendar:
         self._years = sorted(set(years))
 
         self._tw_base = holidays.country_holidays("TW", years=self._years)
-        self._jp_base = holidays.country_holidays("JP", years=self._years)
-        self._kr_base = holidays.country_holidays("KR", years=self._years)
+        self._dest_bases = {
+            "JP": holidays.country_holidays("JP", years=self._years),
+            "KR": holidays.country_holidays("KR", years=self._years),
+            "TH": holidays.country_holidays("TH", years=self._years, language="en_US"),
+            "VN": holidays.country_holidays("VN", years=self._years, language="en_US"),
+        }
 
         self._custom_tw: dict[date, str] = {}
         for ds, name in holidays_cfg.custom_tw_holidays.items():
@@ -90,13 +94,11 @@ class HolidayCalendar:
 
     def get_dest_holiday_name(self, d: date, country: str) -> str | None:
         c = country.upper()
-        if c == "JP":
-            name = self._jp_base.get(d)
-            return translate_dest_holiday(str(name), "JP") if name else None
-        if c == "KR":
-            name = self._kr_base.get(d)
-            return translate_dest_holiday(str(name), "KR") if name else None
-        return None
+        base = self._dest_bases.get(c)
+        if base is None:
+            return None
+        name = base.get(d)
+        return translate_dest_holiday(str(name), c) if name else None
 
     def is_tw_day_off(self, d: date) -> bool:
         if d in self._makeup_workdays:
@@ -429,19 +431,74 @@ _KR_HOLIDAY_ZH: dict[str, str] = {
     "지방선거일": "韓國地方選舉日",
 }
 
+_TH_HOLIDAY_ZH: dict[str, str] = {
+    "New Year's Day": "泰國元旦",
+    "New Year's Eve": "泰國跨年",
+    "National Children's Day": "泰國兒童節",
+    "Makha Bucha": "泰國萬佛節",
+    "Chakri Memorial Day": "泰國卻克里紀念日",
+    "Songkran Festival": "泰國潑水節",
+    "National Labor Day": "泰國勞動節",
+    "Coronation Day": "泰國泰皇加冕日",
+    "Visakha Bucha": "泰國佛誕節",
+    "HM Queen Suthida's Birthday": "泰國王后誕辰",
+    "Asarnha Bucha": "泰國三寶佛節",
+    "Buddhist Lent Day": "泰國守夏節",
+    "HM King Maha Vajiralongkorn's Birthday": "泰國泰皇誕辰",
+    "HM Queen Sirikit The Queen Mother's Birthday": "泰國王太后誕辰",
+    "National Mother's Day": "泰國母親節",
+    "HM King Bhumibol Adulyadej Memorial Day": "泰國拉瑪九世紀念日",
+    "HM King Chulalongkorn Memorial Day": "泰國五世皇紀念日",
+    "HM King Bhumibol Adulyadej the Great's Birthday": "泰國九世皇誕辰",
+    "National Day": "泰國國慶日",
+    "National Father's Day": "泰國父親節",
+    "Constitution Day": "泰國憲法日",
+    "Bridge Public Holiday": "泰國彈性連假",
+}
+
+_VN_HOLIDAY_ZH: dict[str, str] = {
+    "New Year's Day": "越南元旦",
+    "29 of Lunar New Year": "越南除夕前日",
+    "Lunar New Year's Eve": "越南除夕",
+    "Lunar New Year": "越南春節初一",
+    "Second Day of Lunar New Year": "越南春節初二",
+    "Third Day of Lunar New Year": "越南春節初三",
+    "Fourth Day of Lunar New Year": "越南春節初四",
+    "Fifth Day of Lunar New Year": "越南春節初五",
+    "Hung Kings' Commemoration Day": "越南雄王祭祖日",
+    "Liberation Day/Reunification Day": "越南南方解放日",
+    "International Labor Day": "越南勞動節",
+    "National Day": "越南國慶日",
+    "Vietnam Cultural Day": "越南文化日",
+}
+
+_HOLIDAY_TABLES: dict[str, dict[str, str]] = {
+    "JP": _JP_HOLIDAY_ZH,
+    "KR": _KR_HOLIDAY_ZH,
+    "TH": _TH_HOLIDAY_ZH,
+    "VN": _VN_HOLIDAY_ZH,
+}
+
 
 def translate_dest_holiday(raw_name: str, country: str) -> str:
-    """將日本或韓國國定假日名稱翻譯為易讀繁體中文。"""
+    """將日本、韓國、泰國或越南國定假日名稱翻譯為易讀繁體中文。"""
+    c = country.upper()
     parts = [p.strip() for p in raw_name.split(";") if p.strip()]
-    table = _JP_HOLIDAY_ZH if country.upper() == "JP" else _KR_HOLIDAY_ZH
+    table = _HOLIDAY_TABLES.get(c, {})
     translated: list[str] = []
     for part in parts:
         zh = table.get(part)
         if not zh:
-            if country.upper() == "KR" and "대체 휴일" in part:
+            if c == "KR" and "대체 휴일" in part:
                 base = part.replace("대체 휴일", "").strip()
                 base_zh = table.get(base, base)
                 zh = f"{base_zh}補假" if not base_zh.endswith("補假") else base_zh
+            elif c in ("TH", "VN") and (part.endswith("(in lieu)") or part.endswith("(observed)")):
+                base = part.replace("(in lieu)", "").replace("(observed)", "").strip()
+                base_zh = table.get(base, base)
+                zh = f"{base_zh}補假" if not base_zh.endswith("補假") else base_zh
+            elif c == "VN" and part.startswith("Day off"):
+                zh = "越南調休假日"
             else:
                 zh = part
         if zh not in translated:

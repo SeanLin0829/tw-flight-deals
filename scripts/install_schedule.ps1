@@ -64,7 +64,7 @@ $Settings = New-ScheduledTaskSettingsSet `
     -ExecutionTimeLimit (New-TimeSpan -Hours 1)
 
 $CurrentUser = "$env:USERDOMAIN\$env:USERNAME"
-$Description = "台北（松山／桃園）直飛日韓機票監控：每日自動掃描、同步 db-snapshot 與 GitHub Pages，連續閒置無人操作時自動安全關機。"
+$Description = "台北（松山／桃園）直飛日韓泰越機票監控：每日自動掃描、同步 db-snapshot 與 GitHub Pages，連續閒置無人操作時自動安全關機。"
 
 if ($BackgroundWithPassword) {
     $IsAdmin = ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole(

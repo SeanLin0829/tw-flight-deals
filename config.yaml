@@ -1,5 +1,5 @@
 # ==============================================================================
-# 台北出發日韓便宜機票監控工具 - 主設定檔 (config.yaml)
+# 台北出發日韓泰越便宜機票監控工具 - 主設定檔 (config.yaml)
 # 所有城市、停留天數、傳航/廉航價格門檻、假日與個人旅遊偏好皆可於此自由調整
 # ==============================================================================
 
@@ -176,6 +176,55 @@ destinations:
         weekday: 14500
         weekend: 17000
         holiday: 20000
+
+  - code: "BKK"
+    name: "曼谷"
+    country: "TH"
+    airports: ["BKK"]
+    origins: ["TPE"]
+    # 東南亞中線（僅查蘇凡納布 BKK）：週四去5天(請3)、週五去5天(請3)、週六去4天(請2)
+    scan_combos: [[3, 5], [4, 5], [5, 4]]
+    thresholds:
+      lcc:
+        weekday: 5000
+        weekend: 6500
+        holiday: 9000
+      fsc:
+        weekday: 9000
+        weekend: 11000
+        holiday: 12500
+
+  - code: "SGN"
+    name: "胡志明市"
+    country: "VN"
+    airports: ["SGN"]
+    origins: ["TPE"]
+    scan_combos: [[3, 5], [4, 5], [5, 4]]
+    thresholds:
+      lcc:
+        weekday: 4500
+        weekend: 6000
+        holiday: 8500
+      fsc:
+        weekday: 8500
+        weekend: 10500
+        holiday: 11500
+
+  - code: "HAN"
+    name: "河內"
+    country: "VN"
+    airports: ["HAN"]
+    origins: ["TPE"]
+    scan_combos: [[3, 5], [4, 5], [5, 4]]
+    thresholds:
+      lcc:
+        weekday: 4500
+        weekend: 6000
+        holiday: 8500
+      fsc:
+        weekday: 8500
+        weekend: 10500
+        holiday: 11500
 
 # 假日與連假設定（註：2027 清明補假 2027-04-06 已由 holidays 套件正確涵蓋，勿重複加入 2027-04-02）
 holidays:

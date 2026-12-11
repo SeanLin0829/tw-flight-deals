@@ -39,8 +39,10 @@ _BROWSER_PROFILES: tuple[tuple[str, str], ...] = (
     ("edge_145", "windows"),
     ("firefox_140", "windows"),
 )
-# 台北來回日韓兩地機場稅＋燃油附加費地板價防呆（過濾美金誤抓或 HTML 解析髒資料）
+# 台北來回日韓泰越兩地機場稅＋燃油附加費地板價防呆（過濾美金誤抓或 HTML 解析髒資料）
 _MIN_VALID_ROUNDTRIP_PRICE_TWD = 2800
+# 單一 HTTP/2 長連線累計請求達此上限即主動輪換 Session 與瀏覽器指紋，降低 Google excessive load 軟限流
+_DEFAULT_SESSION_ROTATE_EVERY = 200
 
 
 class FetchError(RuntimeError):
@@ -770,6 +772,7 @@ class GoogleFlightsFetcher:
         retry_transient_data: bool = True,
         warmup_session: bool = True,
         proxy_url: str | None = None,
+        session_rotate_every: int = _DEFAULT_SESSION_ROTATE_EVERY,
     ) -> None:
         self.config = config
         self._sleep = sleep_fn
@@ -794,6 +797,8 @@ class GoogleFlightsFetcher:
         self._thread_local = threading.local()
         self._epoch_lock = threading.Lock()
         self._client_epoch = 0
+        self._session_rotate_every = max(0, int(session_rotate_every))
+        self._requests_since_rotate = 0
 
     @property
     def circuit_breaker(self) -> CircuitBreaker:
@@ -803,10 +808,26 @@ class GoogleFlightsFetcher:
         """遞增全域 Client epoch，讓所有 worker 執行緒於下次查詢自動重建乾淨 Session。"""
         with self._epoch_lock:
             self._client_epoch += 1
+            self._requests_since_rotate = 0
         self._reset_thread_client()
 
+    def _maybe_rotate_session(self) -> None:
+        """每累計服務滿 N 筆請求後，於第 N+1 筆遞增 epoch，促使所有 worker 輪換乾淨 HTTP/2 Session。"""
+        if self._session_rotate_every <= 0:
+            return
+        rotated = False
+        with self._epoch_lock:
+            if self._requests_since_rotate >= self._session_rotate_every:
+                self._requests_since_rotate = 1
+                self._client_epoch += 1
+                rotated = True
+            else:
+                self._requests_since_rotate += 1
+        if rotated:
+            logger.info("已累計 %d 筆請求，主動輪換 HTTP/2 Session 與瀏覽器指紋。", self._session_rotate_every)
+
     def _get_thread_client(self) -> Any:
-        # 長 Session 保留合法 Cookie（避免每 20 次硬切或誤刪 Cookie 誘發 /sgsync），僅於真正 403/429//sgsync 或全域冷卻時重建
+        # 保留合法 Cookie，僅於 403/429/封鎖、全域冷卻或累計達 session_rotate_every 筆時重建新指紋 Session
         with self._epoch_lock:
             current_epoch = self._client_epoch
         client = getattr(self._thread_local, "client", None)
@@ -815,7 +836,10 @@ class GoogleFlightsFetcher:
             self._reset_thread_client()
             client = None
         if client is None and _PRIMP_CLIENT_CLS is not None:
-            impersonate, impersonate_os = random.choice(_BROWSER_PROFILES)
+            last_profile = getattr(self._thread_local, "last_profile", None)
+            candidates = [p for p in _BROWSER_PROFILES if p != last_profile] or list(_BROWSER_PROFILES)
+            impersonate, impersonate_os = random.choice(candidates)
+            self._thread_local.last_profile = (impersonate, impersonate_os)
             client_kwargs: dict[str, Any] = {
                 "impersonate": impersonate,
                 "impersonate_os": impersonate_os,
@@ -858,6 +882,7 @@ class GoogleFlightsFetcher:
             delattr(self._thread_local, "client_epoch")
 
     def _default_fetch_html(self, query: Any) -> str:
+        self._maybe_rotate_session()
         client = self._get_thread_client()
         if client is None:
             return fetch_flights_html(query)
