@@ -23,6 +23,7 @@ from src.fetcher import (
     FetchResult,
     GlobalRateLimiter,
     GoogleFlightsFetcher,
+    PriceInsights,
     _parse_time_tuple,
     parse_google_flights_html,
 )
@@ -1408,4 +1409,50 @@ def test_reporter_harden_controls_a11y_and_empty_hero(
     assert '"offers":[]' in html2
 
 
+def test_reporter_price_google_pill_and_dusk_book_button(
+    sample_config: AppConfig,
+    tmp_db: FlightDatabase,
+) -> None:
+    cal = HolidayCalendar(sample_config.holidays, years=[2026, 2027])
+    ins_low = PriceInsights(
+        price_level=1,
+        current_low=5401,
+        range_low=6200,
+        range_high=8900,
+        typical_price=6990,
+        hist_62d_min=5401,
+        hist_62d_max=9800,
+    )
+    offer = make_offer(
+        airline_name="台灣虎航",
+        carrier_type="lcc",
+        price=5401,
+        depart_time="14:45",
+        price_insights=ins_low,
+    )
+    res = evaluate_offers([offer], config=sample_config, calendar=cal, db=tmp_db)
+    html_path, _ = generate_reports(
+        res,
+        reports_dir=sample_config.paths.reports_dir,
+        long_weekends=[],
+        config=sample_config,
+        update_latest=False,
+    )
+    html = html_path.read_text(encoding="utf-8")
+    assert "--container: 1360px;" in html
+    assert ".bone-well :focus-visible { outline-color: var(--color-well-link); }" in html
+    assert '<th aria-sort="ascending"><button class="sort-btn" data-sort="price"' in html
+    assert "function parseGoogleNote(" in html
+    assert 'class="price-head"' in html
+    assert 'class="g-pill' in html
+    assert 'class="carrier-tag' in html
+    assert 'class="compare-sep"' in html
+    assert 'class="cell-sub cell-bare-note"' in html
+    assert "border: 1px solid var(--color-well-btn-bd);" in html
+    assert "background: var(--color-well-btn-hover);" in html
+    assert "Google 偏低・近 62 天最低（平常不含行李 $6,990）" in html
+    assert "打穿Google低價" not in html
+    assert "62天最低</span>" not in html
+    assert "口徑" not in html
+    assert "裸價" not in html
 

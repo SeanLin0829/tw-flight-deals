@@ -182,7 +182,7 @@ _HTML_TEMPLATE = _JINJA_ENV.from_string(
   --text-xs: 0.75rem; --text-sm: 0.875rem; --text-md: 0.95rem;
   --text-lg: 1.15rem; --text-xl: 1.44rem; --text-2xl: 1.9rem; --text-3xl: 2.35rem;
   --dur-micro: 140ms; --dur-short: 240ms;
-  --container: 1240px; --gutter: 28px;
+  --container: 1360px; --gutter: 28px;
   --z-base: 1; --z-content: 2; --z-tooltip: 600;
 
   --color-paper: oklch(17.5% 0.014 268);
@@ -207,6 +207,15 @@ _HTML_TEMPLATE = _JINJA_ENV.from_string(
   --color-well-muted: oklch(46% 0.015 265);
   --color-well-rule: oklch(87% 0.010 75);
   --color-well-link: oklch(42% 0.13 274);
+  --color-well-link-hover: oklch(35% 0.14 274);
+  --color-well-btn-hover: oklch(93% 0.032 274);
+  --color-well-btn-bd: oklch(75% 0.06 274);
+  --color-well-good-bg: oklch(92.5% 0.036 168);
+  --color-well-good-bd: oklch(79% 0.068 168);
+  --color-well-good-ink: oklch(34% 0.088 172);
+  --color-well-warn-bg: oklch(93% 0.048 70);
+  --color-well-warn-bd: oklch(74% 0.11 65);
+  --color-well-warn-ink: oklch(40% 0.11 55);
   --color-well-hol: oklch(83% 0.10 62 / 0.25);
   --color-well-star: oklch(64% 0.155 62);
   --color-well-star-stroke: oklch(36% 0.09 55);
@@ -929,6 +938,7 @@ svg { display: block; }
   box-shadow: 0 28px 60px -32px oklch(5% 0.02 268 / 0.72);
   scroll-margin-top: 12px;
 }
+.bone-well :focus-visible { outline-color: var(--color-well-link); }
 .well-controls {
   display: flex;
   align-items: center;
@@ -1163,13 +1173,61 @@ th button.sort-btn:active { transform: translateY(1px); }
 .nowrap { white-space: nowrap; }
 .well-table th.num-col,
 .well-table td.num-col { text-align: right; white-space: nowrap; }
-.offers-table td.col-price { white-space: normal; }
-.offers-table td.col-price .price-fig { white-space: nowrap; }
+.offers-table td.col-price {
+  text-align: left;
+  white-space: normal;
+  min-width: 248px;
+}
+.offers-table td.col-price .price-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 8px;
+}
+.offers-table td.col-price .price-fig { white-space: nowrap; line-height: 1.15; }
 .offers-table td.col-price .cell-sub {
   white-space: normal;
-  max-width: 24ch;
-  margin-left: auto;
-  line-height: 1.38;
+  line-height: 1.4;
+}
+.airline-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+.carrier-tag {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 6px;
+  border-radius: 5px;
+  border: 1px solid var(--color-well-rule);
+  background: var(--color-well-hover);
+  color: var(--color-well-muted);
+  font-size: 0.7rem;
+  font-weight: 600;
+  line-height: 1.3;
+  white-space: nowrap;
+}
+.carrier-tag.is-fsc {
+  color: var(--color-well-ink-2);
+}
+.g-pill {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 8px;
+  border-radius: var(--radius-pill);
+  border: 1px solid var(--color-well-good-bd);
+  background: var(--color-well-good-bg);
+  color: var(--color-well-good-ink);
+  font-size: 0.72rem;
+  font-weight: 700;
+  line-height: 1.3;
+  white-space: nowrap;
+}
+.g-pill.is-high {
+  border-color: var(--color-well-warn-bd);
+  background: var(--color-well-warn-bg);
+  color: var(--color-well-warn-ink);
 }
 
 .route-wrap { display: flex; align-items: flex-start; gap: var(--space-xs); min-width: 0; }
@@ -1234,6 +1292,9 @@ th button.sort-btn:active { transform: translateY(1px); }
 .cell-bag-note {
   color: var(--color-well-ink-2);
 }
+.cell-bare-note {
+  margin-top: 2px;
+}
 
 .price-fig {
   font-size: var(--text-lg);
@@ -1267,29 +1328,48 @@ th button.sort-btn:active { transform: translateY(1px); }
 .expand-btn:active { transform: translateY(1px); }
 
 .w-link {
-  display: inline-block;
-  padding: var(--space-2xs) 0;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 100%;
+  padding: 6px 14px;
+  min-height: 34px;
+  min-width: 108px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--color-well-btn-bd);
+  background: var(--color-well-card);
   color: var(--color-well-link);
   font-size: var(--text-xs);
   font-weight: 700;
   text-decoration: none;
   white-space: nowrap;
+  transition: background-color var(--dur-micro) ease, border-color var(--dur-micro) ease, color var(--dur-micro) ease;
 }
-.w-link:hover { text-decoration: underline; }
+.w-link:hover {
+  background: var(--color-well-btn-hover);
+  border-color: var(--color-well-link);
+  color: var(--color-well-link-hover);
+  text-decoration: none;
+}
 .w-link:active { transform: translateY(1px); }
 
 .action-stack {
-  display: flex;
+  display: inline-flex;
   flex-direction: column;
-  align-items: flex-end;
-  gap: var(--space-2xs);
+  align-items: center;
+  gap: 5px;
 }
 .compare-links {
-  display: flex;
+  display: inline-flex;
   align-items: center;
-  justify-content: flex-end;
-  gap: var(--space-sm);
+  justify-content: center;
+  gap: 6px;
   flex-wrap: nowrap;
+}
+.compare-sep {
+  font-size: var(--text-xs);
+  color: var(--color-well-rule);
+  user-select: none;
 }
 .w-sub-link {
   font-size: var(--text-xs);
@@ -1461,16 +1541,17 @@ details.threshold-drawer .table-scroll { overflow-x: auto; }
   .offers-table th,
   .offers-table td { padding: var(--space-sm) var(--space-2xs); }
   .offers-table td.col-dates { white-space: normal; }
-  .offers-table td.col-price .cell-sub { max-width: 19ch; }
-  .compare-links { gap: var(--space-xs); }
+  .offers-table td.col-price { min-width: 204px; }
+  .compare-links { gap: 5px; }
 }
 @media (max-width: 52rem) {
   .mobile-sort-wrap { display: inline-flex; }
   .w-chip, .seg-btn, .mode-pill, .pager-btn, .empty-btn-primary { min-height: 44px; }
   .active-pill, .expand-btn { min-height: 36px; }
   .star-btn { width: 40px; height: 40px; margin: -6px 0 -6px -8px; }
-  .w-link, .w-sub-link { display: inline-flex; align-items: center; min-height: 40px; padding-inline: var(--space-2xs); }
-  .compare-links { gap: var(--space-md); }
+  .w-link { width: auto; min-height: 44px; padding: 8px 16px; }
+  .w-sub-link { display: inline-flex; align-items: center; min-height: 44px; padding-inline: var(--space-2xs); }
+  .compare-links { gap: var(--space-xs); }
   .offers-table thead { display: none; }
   .offers-table tbody { display: flex; flex-direction: column; gap: var(--space-xs); }
   .offers-table tbody tr {
@@ -1486,8 +1567,9 @@ details.threshold-drawer .table-scroll { overflow-x: auto; }
   .offers-table tbody tr td { padding: 0; border-bottom: 0; white-space: normal; min-width: 0; }
   .offers-table tbody tr.child-row td:first-child { padding-left: 0; }
   .offers-table tbody tr td.col-route { grid-column: 1 / 2; grid-row: 1 / 2; min-width: 0; }
-  .offers-table tbody tr td.col-price { grid-column: 2 / 3; grid-row: 1 / 3; align-self: start; text-align: right; white-space: nowrap; padding-left: var(--space-xs); }
-  .offers-table tbody tr td.col-price .cell-sub { white-space: normal; max-width: 190px; margin-left: auto; line-height: 1.4; }
+  .offers-table tbody tr td.col-price { grid-column: 2 / 3; grid-row: 1 / 3; align-self: start; text-align: right; min-width: 0; padding-left: var(--space-xs); }
+  .offers-table tbody tr td.col-price .price-head { flex-direction: column; align-items: flex-end; gap: 4px; }
+  .offers-table tbody tr td.col-price .cell-sub { white-space: normal; max-width: 210px; margin-left: auto; line-height: 1.4; }
   .offers-table tbody tr td.col-airline { grid-column: 1 / 2; min-width: 0; }
   .offers-table tbody tr td.col-dates { grid-column: 1 / -1; }
   .offers-table tbody tr td.col-pto { grid-column: 1 / -1; }
@@ -1497,9 +1579,13 @@ details.threshold-drawer .table-scroll { overflow-x: auto; }
     border-top: 1px solid var(--color-well-rule);
   }
   .offers-table tbody tr td.col-actions .action-stack {
+    display: flex;
+    width: 100%;
     flex-direction: row;
+    flex-wrap: wrap;
     align-items: center;
     justify-content: space-between;
+    gap: var(--space-xs);
   }
 }
 @media (max-width: 40rem) {
@@ -1510,7 +1596,10 @@ details.threshold-drawer .table-scroll { overflow-x: auto; }
   .more-grid { grid-template-columns: 1fr; }
   .route-title { flex-wrap: wrap; white-space: normal; }
   .route-title .cell-main { white-space: nowrap; }
-  .offers-table tbody tr td.col-price .cell-sub { max-width: min(148px, 44vw); }
+  .offers-table tbody tr td.col-price .g-pill { white-space: normal; text-align: right; max-width: min(172px, 46vw); }
+  .offers-table tbody tr td.col-price .cell-sub { max-width: min(172px, 46vw); }
+  .offers-table tbody tr td.col-actions .w-link { min-width: 96px; padding: 8px 12px; }
+  .offers-table tbody tr td.col-actions .compare-links { gap: 4px; }
   .glass-toggle, .c-tab, .btn-primary, .btn-glass-outline { min-height: 44px; }
   .gr-star-btn { width: 38px; height: 38px; margin: -6px 0 -6px -8px; }
   .gr-sub-link { display: inline-flex; align-items: center; min-height: 40px; padding-inline: var(--space-2xs); }
@@ -1750,7 +1839,7 @@ details.threshold-drawer .table-scroll { overflow-x: auto; }
               <th>航空與起飛</th>
               <th aria-sort="none"><button class="sort-btn" data-sort="depart_date" type="button">去回日期 <span class="sort-ind" aria-hidden="true"></span></button></th>
               <th aria-sort="none"><button class="sort-btn" data-sort="pto_days" type="button">請假 <span class="sort-ind" aria-hidden="true"></span></button></th>
-              <th class="num-col" aria-sort="ascending"><button class="sort-btn" data-sort="price" type="button"><span id="price-col-label">實付價</span> <span class="sort-ind" aria-hidden="true">↑</span></button></th>
+              <th aria-sort="ascending"><button class="sort-btn" data-sort="price" type="button"><span id="price-col-label">實付價</span> <span class="sort-ind" aria-hidden="true">↑</span></button></th>
               <th class="num-col">訂票與比價</th>
             </tr>
           </thead>
@@ -1931,6 +2020,19 @@ details.threshold-drawer .table-scroll { overflow-x: auto; }
       if (h < 12) return { key: "morning", label: "早去" };
       if (h < 18) return { key: "afternoon", label: "午去" };
       return { key: "evening", label: "晚去" };
+    }
+    function parseGoogleNote(raw) {
+      const s = String(raw || "").trim();
+      if (!s) return null;
+      const m = /^(.+?)[（(](.+)[）)]$/.exec(s);
+      const rawLabel = (m ? m[1] : s).trim();
+      const refRaw = (m ? m[2] : "").trim();
+      const badge = rawLabel
+        .replace(/^Google\s*(?:評為|認證)偏低/, "Google 偏低")
+        .replace(/^傳航打穿\s*Google\s*典型低價/, "打穿 Google 低價")
+        .replace(/・/g, " · ");
+      const refShort = refRaw.replace(/\s*不含行李/, "").trim();
+      return { badge, refRaw, refShort, isHigh: rawLabel.includes("高檔") };
     }
 
     const _shortDateCache = new Map();
@@ -3853,8 +3955,6 @@ details.threshold-drawer .table-scroll { overflow-x: auto; }
         let flag = "";
         if (o.is_deal && o.is_historical_low_90d) flag = `<span class="w-mark-s">90天新低</span>`;
         else if (o.is_deal && o.is_single_day_plunge) flag = `<span class="w-mark-s">跳水 -${fmtDollar(o.single_day_drop_twd)}</span>`;
-        else if (o.is_deal && o.is_google_fsc_breakthrough) flag = `<span class="w-mark-s">打穿Google低價</span>`;
-        else if (o.is_deal && o.is_google_62d_low && ev.tier === "S") flag = `<span class="w-mark-s">62天最低</span>`;
         else if (ev.tier === "S") flag = `<span class="w-mark-s">必搶</span>`;
         else if (ev.isInv) {
           const invTarget = o.min_lcc_airline ? `比${esc(o.min_lcc_airline)}省 ${fmtDollar(ev.invDiff)}` : `倒贏廉航 ${fmtDollar(ev.invDiff)}`;
@@ -3876,18 +3976,24 @@ details.threshold-drawer .table-scroll { overflow-x: auto; }
         const arrPart = o.arrival_time && o.arrival_time !== "--:--" ? `→${esc(o.arrival_time)}` : "";
         const durPart = o.duration_minutes > 0 ? ` (${fmtDuration(o.duration_minutes)})` : "";
         const ctypeZh = o.carrier_type === "lcc" ? "廉航" : (o.carrier_type === "fsc" ? "傳航" : "未分類");
+        const saveText = ev.foldLabel ? `省 ${fmtDollar(ev.saveAmt)} (${ev.foldLabel})` : `省 ${fmtDollar(ev.saveAmt)}`;
         const saveSub = ev.refPrice > ev.price && ev.saveAmt > 0
-          ? `<div class="cell-sub"><span class="price-strike">${fmtDollar(ev.refPrice)}</span><span class="save-strong">${ev.foldLabel} 省 ${fmtDollar(ev.saveAmt)}</span></div>`
+          ? `<div class="cell-sub"><span class="price-strike">${fmtDollar(ev.refPrice)}</span><span class="save-strong">${saveText}</span></div>`
           : "";
-        const bagSub = ev.bagAdded
-          ? `<div class="cell-sub cell-bag-note">含20kg估 +${fmtDollar(o.bag_fee_added)}（不含行李 ${fmtDollar(o.price)}）</div>`
+        const gInfo = parseGoogleNote(o.google_note);
+        const gPill = gInfo
+          ? `<span class="g-pill${gInfo.isHigh ? " is-high" : ""}">${esc(gInfo.badge)}</span>`
           : "";
-        const googleText = o.google_note
-          ? (ev.bagAdded && !o.google_note.includes("不含行李") ? `不含行李基準：${o.google_note}` : o.google_note)
-          : "";
-        const googleSub = googleText
-          ? `<div class="cell-sub" style="color:${googleText.includes("高檔") ? "#b45309" : "#0f766e"};">${esc(googleText)}</div>`
-          : "";
+        let metaSub = "";
+        if (ev.bagAdded) {
+          const bagLine = `含 20kg 估 +${fmtDollar(o.bag_fee_added)}`;
+          const bareLine = gInfo && gInfo.refShort
+            ? `不含行李 ${fmtDollar(o.price)} · ${gInfo.refShort}`
+            : `不含行李 ${fmtDollar(o.price)}`;
+          metaSub = `<div class="cell-sub cell-bag-note">${esc(bagLine)}</div><div class="cell-sub cell-bare-note">${esc(bareLine)}</div>`;
+        } else if (gInfo && gInfo.refRaw) {
+          metaSub = `<div class="cell-sub cell-bag-note">${esc(`Google ${gInfo.refRaw}`)}</div>`;
+        }
 
         const rowClasses = [isChild ? "child-row" : "", isStarred ? "is-starred" : ""].filter(Boolean).join(" ");
         return `
@@ -3902,8 +4008,8 @@ details.threshold-drawer .table-scroll { overflow-x: auto; }
               </div>
             </td>
             <td class="col-airline">
-              <div class="cell-main">${esc(o.airline_name)}</div>
-              <div class="cell-sub">${ctypeZh} · 去程 ${esc(o.depart_time)}${arrPart}${durPart}${timeMark}</div>
+              <div class="airline-head"><span class="cell-main">${esc(o.airline_name)}</span><span class="carrier-tag${o.carrier_type === "fsc" ? " is-fsc" : ""}">${ctypeZh}</span></div>
+              <div class="cell-sub">去程 ${esc(o.depart_time)}${arrPart}${durPart}${timeMark}</div>
             </td>
             <td class="nowrap col-dates">
               <div>${shortDate(o.depart_date)} – ${shortDate(o.return_date)}</div>
@@ -3913,17 +4019,20 @@ details.threshold-drawer .table-scroll { overflow-x: auto; }
               <div class="cell-main nowrap">請 ${o.pto_days} 休 ${o.total_days}</div>
               <div class="cell-sub">${esc(holShort)}${destHol}</div>
             </td>
-            <td class="num-col col-price">
-              <div class="price-fig">${fmtDollar(ev.price)}</div>
+            <td class="col-price">
+              <div class="price-head">
+                <span class="price-fig">${fmtDollar(ev.price)}</span>
+                ${gPill}
+              </div>
               ${saveSub}
-              ${bagSub}
-              ${googleSub}
+              ${metaSub}
             </td>
             <td class="num-col col-actions">
               <div class="action-stack">
                 <a class="w-link" href="${esc(safeUrl(o.booking_url))}" target="_blank" rel="noopener noreferrer">Google 訂票</a>
                 <div class="compare-links">
                   <a class="w-sub-link" href="${esc(safeUrl(o.skyscanner_url))}" target="_blank" rel="noopener noreferrer">Skyscanner</a>
+                  <span class="compare-sep" aria-hidden="true">·</span>
                   <a class="w-sub-link" href="${esc(safeUrl(o.tripcom_url))}" target="_blank" rel="noopener noreferrer">Trip.com</a>
                 </div>
               </div>
