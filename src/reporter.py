@@ -1754,6 +1754,7 @@ details.threshold-drawer .table-scroll { overflow-x: auto; }
           </div>
           <button id="chip-hol" class="w-chip" type="button" aria-pressed="false"{% if long_weekends %} aria-expanded="false" aria-controls="holiday-drawer"{% endif %}>台灣連假</button>
           <button id="chip-low-pto" class="w-chip" type="button" aria-pressed="false">請假 ≤ 2 天</button>
+          <button id="chip-long-trip" class="w-chip" type="button" aria-pressed="false">出遊 ≥ 5 天</button>
           <button id="btn-starred-only" class="w-chip" type="button" aria-pressed="false">收藏 (<span id="star-count">0</span>)</button>
         </div>
 
@@ -2071,6 +2072,7 @@ details.threshold-drawer .table-scroll { overflow-x: auto; }
       holidayOpen: false,
       holidayKeyword: "",
       lowPtoOnly: false,
+      longTripOnly: false,
       starredOnly: false,
       groupDates: true,
       month: "",
@@ -3386,6 +3388,7 @@ details.threshold-drawer .table-scroll { overflow-x: auto; }
     const chipHol = document.getElementById("chip-hol");
     const holDrawer = document.getElementById("holiday-drawer");
     const chipLowPto = document.getElementById("chip-low-pto");
+    const chipLongTrip = document.getElementById("chip-long-trip");
     const btnStarOnly = document.getElementById("btn-starred-only");
     const btnGroupDates = document.getElementById("btn-group-dates");
     const btnToggleChart = document.getElementById("btn-toggle-chart");
@@ -3463,6 +3466,13 @@ details.threshold-drawer .table-scroll { overflow-x: auto; }
     chipLowPto.addEventListener("click", () => {
       state.lowPtoOnly = !state.lowPtoOnly;
       chipLowPto.setAttribute("aria-pressed", String(state.lowPtoOnly));
+      state.page = 1;
+      renderTableSection(getBasePool(), { animateRows: true });
+    });
+
+    chipLongTrip.addEventListener("click", () => {
+      state.longTripOnly = !state.longTripOnly;
+      chipLongTrip.setAttribute("aria-pressed", String(state.longTripOnly));
       state.page = 1;
       renderTableSection(getBasePool(), { animateRows: true });
     });
@@ -3639,6 +3649,7 @@ details.threshold-drawer .table-scroll { overflow-x: auto; }
       if (state.holidayOpen) p.set("hol", "1");
       if (state.holidayKeyword) p.set("hlw", state.holidayKeyword);
       if (state.lowPtoOnly) p.set("pto", "1");
+      if (state.longTripOnly) p.set("d5", "1");
       if (state.starredOnly) p.set("star", "1");
       if (!state.groupDates) p.set("grp", "0");
       if (state.month) p.set("m", state.month);
@@ -3673,7 +3684,7 @@ details.threshold-drawer .table-scroll { overflow-x: auto; }
       }
       Object.assign(state, {
         viewMode: "deals", holidayOpen: false, holidayKeyword: "",
-        lowPtoOnly: false, starredOnly: false, groupDates: true, month: "", dateFrom: "", dateTo: "",
+        lowPtoOnly: false, longTripOnly: false, starredOnly: false, groupDates: true, month: "", dateFrom: "", dateTo: "",
         country: "", city: "", search: "", airline: "",
         carrier: "", origin: "", tierFilter: "", sortKey: "price", sortDir: "asc", page: 1
       });
@@ -3703,6 +3714,7 @@ details.threshold-drawer .table-scroll { overflow-x: auto; }
         state.holidayOpen = true;
       }
       if (p.get("pto") === "1") state.lowPtoOnly = true;
+      if (p.get("d5") === "1") state.longTripOnly = true;
       if (p.get("star") === "1") state.starredOnly = true;
       if (p.get("grp") === "0") state.groupDates = false;
 
@@ -3754,6 +3766,7 @@ details.threshold-drawer .table-scroll { overflow-x: auto; }
       syncViewModeUi();
       syncHolidayAria();
       chipLowPto.setAttribute("aria-pressed", String(state.lowPtoOnly));
+      chipLongTrip.setAttribute("aria-pressed", String(state.longTripOnly));
       btnStarOnly.setAttribute("aria-pressed", String(state.starredOnly));
       btnGroupDates.setAttribute("aria-pressed", String(state.groupDates));
       document.querySelectorAll("#holiday-chips .w-chip").forEach((b) => {
@@ -3840,6 +3853,7 @@ details.threshold-drawer .table-scroll { overflow-x: auto; }
       if (state.viewMode === "inv") items.push({ key: "viewMode", label: "傳航比廉航便宜" });
       if (state.holidayOpen) items.push({ key: "holiday", label: state.holidayKeyword ? `連假：${state.holidayKeyword}` : "台灣連假" });
       if (state.lowPtoOnly) items.push({ key: "lowPtoOnly", label: "請假 ≤ 2 天" });
+      if (state.longTripOnly) items.push({ key: "longTripOnly", label: "出遊 ≥ 5 天" });
       if (state.starredOnly) items.push({ key: "starredOnly", label: "僅看收藏" });
       if (state.search) items.push({ key: "search", label: `關鍵字：${state.search}` });
       if (state.airline) items.push({ key: "airline", label: `航空：${state.airline}` });
@@ -3892,6 +3906,7 @@ details.threshold-drawer .table-scroll { overflow-x: auto; }
             if (holDrawer) Motion.toggleDrawer(holDrawer, false);
           }
           else if (k === "lowPtoOnly") { state.lowPtoOnly = false; chipLowPto.setAttribute("aria-pressed", "false"); }
+          else if (k === "longTripOnly") { state.longTripOnly = false; chipLongTrip.setAttribute("aria-pressed", "false"); }
           else if (k === "starredOnly") { state.starredOnly = false; btnStarOnly.setAttribute("aria-pressed", "false"); }
           else if (k === "groupDates") { state.groupDates = true; btnGroupDates.setAttribute("aria-pressed", "true"); }
           else if (k === "search" || k === "airline" || k === "carrier" || k === "origin" || k === "tierFilter") {
@@ -4009,6 +4024,7 @@ details.threshold-drawer .table-scroll { overflow-x: auto; }
       if (state.holidayOpen && o.trip_category !== "holiday") return false;
       if (state.holidayKeyword && !o.holiday_label.includes(state.holidayKeyword)) return false;
       if (state.lowPtoOnly && o.pto_days > 2) return false;
+      if (state.longTripOnly && o.total_days < 5) return false;
       if (state.starredOnly && !starredSet.has(o.deal_key)) return false;
       if (state.airline && o.airline_name !== state.airline) return false;
       if (state.carrier && o.carrier_type !== state.carrier) return false;
@@ -4026,7 +4042,7 @@ details.threshold-drawer .table-scroll { overflow-x: auto; }
       const actions = [];
       const hasExtraFilters = Boolean(
         state.month || state.dateFrom || state.dateTo ||
-        state.country || state.city || state.holidayOpen || state.lowPtoOnly ||
+        state.country || state.city || state.holidayOpen || state.lowPtoOnly || state.longTripOnly ||
         state.search || state.airline || state.carrier || state.origin || state.tierFilter
       );
 

@@ -1588,6 +1588,11 @@ def test_reporter_date_and_month_filter_controls(
     assert 'id="f-date-from"' in html
     assert 'id="f-date-to"' in html
     assert 'id="city-band-note"' in html
+    assert 'id="chip-long-trip"' in html
+    assert "出遊 ≥ 5 天" in html
+    assert "longTripOnly" in html
+    assert 'p.set("d5", "1")' in html
+    assert "o.total_days < 5" in html
     assert "function matchesDateFilter(" in html
     assert "function getDatePool(" in html
     assert "function isValidIsoDate(" in html
