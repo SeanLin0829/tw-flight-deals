@@ -668,7 +668,7 @@ def test_marginal_holiday_lcc_not_inflated_to_s_tier(
 
 
 # ---------------------------------------------------------------------------
-# 8. 跨季 ±30 天歷史隔離、晚去不搶 S 級與日間優先、稅金地板價防呆、120 天窗口
+# 8. 跨季 ±30 天歷史隔離、晚去不搶 S 級與日間優先、稅金地板價防呆、180 天窗口
 # ---------------------------------------------------------------------------
 def test_seasonal_depart_date_window_prevents_cross_season_false_low(
     sample_config: AppConfig,
@@ -822,14 +822,14 @@ def test_parse_google_flights_html_drops_below_tax_floor_twd() -> None:
     assert offers[0].price == 8800
 
 
-def test_prod_config_120_day_window_valid() -> None:
+def test_prod_config_180_day_window_valid() -> None:
     prod_cfg = load_config(PROJECT_ROOT / "config.yaml")
-    assert prod_cfg.general.max_days_ahead == 120
+    assert prod_cfg.general.max_days_ahead == 180
     cal = HolidayCalendar(prod_cfg.holidays, years=[2026, 2027])
     tyo = prod_cfg.get_destination_by_code("TYO")
     assert tyo is not None
     wins = cal.generate_search_windows_for_destination(prod_cfg, tyo, today=date(2026, 12, 6))
-    assert max(dep for dep, _ in wins) > date(2026, 12, 6) + timedelta(days=90)
+    assert max(dep for dep, _ in wins) > date(2026, 12, 6) + timedelta(days=150)
     assert all(cal.count_pto_days(dep, ret) <= 3 for dep, ret in wins)
 
 
@@ -1338,7 +1338,8 @@ def test_reporter_clarify_copy_and_payload_metadata(
     assert 'id="stale-badge"' in html
     assert "各城市特價判定門檻（來回含稅不含行李價上限）" in html
     assert "(config.yaml)" not in html
-    assert "未來四個月廉航與傳航最低票價走勢圖" in html
+    assert "未來六個月廉航與傳航最低票價走勢圖" in html
+    assert "未來六個月最值得出發的班次" in html
     assert "城市代表攝影圖源：" in html
     assert "City photographs:" not in html
     assert "2026-12-11T10:30:15+08:00" in html

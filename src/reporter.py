@@ -161,7 +161,7 @@ _HTML_TEMPLATE = _JINJA_ENV.from_string(
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <meta name="referrer" content="no-referrer" />
-  <meta name="description" content="台北松山與桃園直飛日韓泰越未來四個月特價機票看板，自動整合含行李實付價、連假請假天數與傳航倒贏廉航偵測。" />
+  <meta name="description" content="台北松山與桃園直飛日韓泰越未來六個月特價機票看板，自動整合含行李實付價、連假請假天數與傳航倒贏廉航偵測。" />
   <title>台北飛日韓泰越特價機票</title>
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
@@ -1690,7 +1690,7 @@ details.threshold-drawer .table-scroll { overflow-x: auto; }
     <div class="wrap hero-split">
       <div class="hero-copy">
         <h1 class="hero-title">台北飛日韓泰越特價機票</h1>
-        <p class="hero-sub">從松山與桃園直飛日韓泰越熱門城市，整合含行李實付價與台灣連假請假天數，直接挑出未來四個月最值得出發的班次。</p>
+        <p class="hero-sub">從松山與桃園直飛日韓泰越熱門城市，整合含行李實付價與台灣連假請假天數，直接挑出未來六個月最值得出發的班次。</p>
         <p class="hero-meta">
           <span>更新時間 {{ generated_at }}，直飛來回含稅 TWD<span id="hero-meta-redeye">{% if exclude_redeye %} ｜ 已排除紅眼班機{% else %} ｜ 含紅眼班機{% endif %}</span> ｜ 請假 ≤ {{ max_pto_days }} 天{% if history_days > 0 %} ｜ 私人歷史庫已累積 {{ history_days }} 天 ({{ "{:,}".format(total_snapshots) }} 筆){% endif %}</span>
           <span id="stale-badge" class="stale-badge hidden" role="status"></span>
@@ -1879,7 +1879,7 @@ details.threshold-drawer .table-scroll { overflow-x: auto; }
           <span class="cell-sub" id="chart-summary-text"></span>
         </div>
         <div class="chart-stage">
-          <svg id="trend-svg" class="chart-svg" viewBox="0 0 980 240" role="group" aria-label="未來四個月廉航與傳航最低票價走勢圖"></svg>
+          <svg id="trend-svg" class="chart-svg" viewBox="0 0 980 240" role="group" aria-label="未來六個月廉航與傳航最低票價走勢圖"></svg>
           <div id="chart-tooltip" class="chart-tooltip" role="status" aria-live="polite"></div>
         </div>
       </div>
@@ -4384,7 +4384,7 @@ details.threshold-drawer .table-scroll { overflow-x: auto; }
       }
     });
 
-    /* Collapsible 4-Month Trend Chart */
+    /* Collapsible 6-Month Trend Chart */
     function renderTrendChart() {
       const basePool = getDatePool(getBasePool());
       const pool = state.country ? basePool.filter((e) => e.o.dest_country === state.country) : basePool;

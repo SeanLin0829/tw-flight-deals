@@ -315,11 +315,11 @@ _DUSK_DEAL_EMAIL_TEMPLATE = _JINJA_ENV.from_string(
             <!-- Footer CTA -->
             <div style="margin:12px 0 8px;padding:13px 15px;background:#EDEAE2;border-radius:8px;font-size:12.5px;color:#44403C;line-height:1.6;">
               {% if report_web_url %}
-              <strong>完整互動機票看板已同步更新</strong>：手機與電腦皆可直接點擊上方按鈕或 <a href="{{ report_web_url }}" style="color:#9A4D1C;font-weight:700;">開啟線上看板</a>，自由篩選所有日期與 3 個月價格走勢。
+              <strong>完整互動機票看板已同步更新</strong>：手機與電腦皆可直接點擊上方按鈕或 <a href="{{ report_web_url }}" style="color:#9A4D1C;font-weight:700;">開啟線上看板</a>，自由篩選所有日期與 6 個月價格走勢。
               {% elif has_attachment %}
               <strong>完整互動報表已隨信附上</strong>：下載附件（<code>.html</code>）以瀏覽器開啟即可互動篩選。
               {% else %}
-              完整清單與 3 個月走勢圖請檢視 <code style="background:#FDFCFA;padding:2px 6px;border-radius:4px;color:#1B1D24;">reports/latest.html</code>。
+              完整清單與 6 個月走勢圖請檢視 <code style="background:#FDFCFA;padding:2px 6px;border-radius:4px;color:#1B1D24;">reports/latest.html</code>。
               {% endif %}
             </div>
             <p style="margin:8px 0 12px;font-size:11px;color:#78716C;line-height:1.5;">
@@ -423,7 +423,7 @@ _DUSK_DAILY_DIGEST_TEMPLATE = _JINJA_ENV.from_string(
               {% elif has_attachment %}
               完整互動報表已隨信附上（下載 <code>.html</code> 附件以瀏覽器開啟）。
               {% else %}
-              完整清單與 3 個月走勢圖請開啟 <code style="background:#FDFCFA;padding:2px 6px;border-radius:4px;color:#1B1D24;">reports/latest.html</code>。
+              完整清單與 6 個月走勢圖請開啟 <code style="background:#FDFCFA;padding:2px 6px;border-radius:4px;color:#1B1D24;">reports/latest.html</code>。
               {% endif %}
             </div>
           </div>
