@@ -47,6 +47,7 @@ Set-Location $ProjectRoot
 $PythonExe = Join-Path $ProjectRoot ".venv\Scripts\python.exe"
 $DbPath = Join-Path $ProjectRoot "data\flight_prices.db"
 $LatestHtml = Join-Path $ProjectRoot "reports\latest.html"
+$LatestJson = Join-Path $ProjectRoot "reports\latest.json"
 $LogsDir = Join-Path $ProjectRoot "logs"
 $TranscriptPath = Join-Path $LogsDir "sync_schedule.log"
 
@@ -292,6 +293,16 @@ try {
         & $GhExe release upload db-snapshot $LatestHtml --clobber
         if ($LASTEXITCODE -ne 0) {
             throw "上傳 latest.html 至 db-snapshot 失敗！"
+        }
+
+        if (Test-Path $LatestJson) {
+            Write-Host "上傳最新 JSON 報表 reports\latest.json -> Release db-snapshot..."
+            & $GhExe release upload db-snapshot $LatestJson --clobber
+            if ($LASTEXITCODE -ne 0) {
+                throw "上傳 latest.json 至 db-snapshot 失敗！"
+            }
+        } else {
+            Write-Warning "找不到 $LatestJson，本次將略過上傳 latest.json。"
         }
 
         # 記錄觸發前的最新 run id，避免 watch 到舊的 run

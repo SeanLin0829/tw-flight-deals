@@ -23,7 +23,7 @@ jobs:
       GH_TOKEN: ${{ github.token }}
 
     steps:
-      - name: Download latest.html from db-snapshot Release
+      - name: Download latest.html and latest.json from db-snapshot Release
         run: |
           mkdir -p _site
           gh release download db-snapshot \
@@ -35,10 +35,15 @@ jobs:
             echo "Error: latest.html is missing or empty in db-snapshot release."
             exit 1
           fi
+          gh release download db-snapshot \
+            --repo "${{ github.repository }}" \
+            -p "latest.json" \
+            -D _site \
+            --clobber || echo "Warning: latest.json not found in db-snapshot release."
           mv _site/latest.html _site/index.html
           touch _site/.nojekyll
-          printf "User-agent: *\nDisallow: /\n" > _site/robots.txt
-          ls -lh _site/index.html
+          printf "User-agent: *\nAllow: /latest.json\nDisallow: /\n" > _site/robots.txt
+          ls -lh _site/
 
       - name: Configure GitHub Pages
         uses: actions/configure-pages@v5

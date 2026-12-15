@@ -4378,6 +4378,81 @@ details.threshold-drawer .table-scroll { overflow-x: auto; }
 )
 
 
+def _build_latest_json_payload(
+    analysis: AnalysisResult,
+    *,
+    ts: datetime,
+    currency: str,
+    baggage_fee: int,
+    exclude_redeye: bool,
+    max_pto_days: int,
+) -> dict[str, Any]:
+    """組裝供外部程式／AI 直接讀取的扁平結構化 latest.json 內容。"""
+    offers: list[dict[str, Any]] = []
+    for item in analysis.evaluated_offers:
+        o = item.offer
+        cal = item.calendar_info
+        _, _, is_red_eye = classify_departure_slot(o.depart_time)
+        tier_bare = item.tier_bare if item.tier_bare != "none" or not item.is_deal else item.tier
+
+        signals: list[str] = []
+        if item.is_historical_low_90d:
+            signals.append("historical_low_90d")
+        if item.is_p5_90d:
+            signals.append("p5_90d")
+        if item.is_single_day_plunge:
+            signals.append("single_day_plunge")
+        if item.is_google_62d_low:
+            signals.append("google_62d_low")
+        if item.is_google_fsc_breakthrough:
+            signals.append("google_fsc_breakthrough")
+
+        row: dict[str, Any] = {
+            "origin": o.origin,
+            "dest": o.dest,
+            "city": o.dest_city_name,
+            "country": o.dest_country,
+            "depart_date": o.depart_date.isoformat(),
+            "return_date": o.return_date.isoformat(),
+            "days": cal.total_days,
+            "trip_category": cal.trip_category,
+            "holiday_label": cal.holiday_label,
+            "pto_days": cal.pto_days,
+            "airline": o.airline_name,
+            "carrier_type": o.carrier_type,
+            "depart_time": o.depart_time,
+            "arrival_time": o.arrival_time,
+            "duration_min": o.duration_minutes,
+            "stops": o.stops,
+            "price": o.price,
+            "baggage_fee": item.baggage_fee_added,
+            "effective_price": item.effective_price or o.price,
+            "threshold_price": item.threshold_price,
+            "tier": item.tier,
+            "tier_bare": tier_bare,
+            "is_deal": bool(item.is_deal),
+            "is_red_eye": bool(is_red_eye),
+            "booking_url": _sanitize_url(o.booking_url),
+        }
+        if cal.dest_holidays:
+            row["dest_holidays"] = list(cal.dest_holidays)
+        if signals:
+            row["signals"] = signals
+        if item.google_insight_note:
+            row["google_insight"] = item.google_insight_note
+        offers.append(row)
+
+    return {
+        "generated_at": iso_taipei(ts),
+        "currency": currency,
+        "baggage_fee_estimate": baggage_fee,
+        "exclude_redeye": exclude_redeye,
+        "max_pto_days": max_pto_days,
+        "total_offers": len(offers),
+        "offers": offers,
+    }
+
+
 def generate_reports(
     analysis: AnalysisResult,
     *,
@@ -4397,6 +4472,7 @@ def generate_reports(
     csv_path = reports_dir / f"flight_report_{stamp}.csv"
     latest_html = reports_dir / "latest.html"
     latest_csv = reports_dir / "latest.csv"
+    latest_json = reports_dir / "latest.json"
 
     baggage_fee = (
         lcc_baggage_estimate_twd
@@ -4548,6 +4624,19 @@ def generate_reports(
     _atomic_write_text(html_path, rendered, encoding="utf-8")
     if update_latest:
         _atomic_write_text(latest_html, rendered, encoding="utf-8")
+        json_payload = _build_latest_json_payload(
+            analysis,
+            ts=ts,
+            currency=config.general.currency if config else "TWD",
+            baggage_fee=baggage_fee,
+            exclude_redeye=exclude_redeye,
+            max_pto_days=max_pto_days,
+        )
+        _atomic_write_text(
+            latest_json,
+            json.dumps(json_payload, ensure_ascii=False, separators=(",", ":")),
+            encoding="utf-8",
+        )
 
     csv_lines: list[list[Any]] = [
         [

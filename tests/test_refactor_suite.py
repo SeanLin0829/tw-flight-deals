@@ -1295,15 +1295,21 @@ def test_task_level_six_sharding_backfill_reduction_and_low_coverage_guard(
     assert summary_ok.queries_failed == 0
     assert summary_ok.status == "ok"
     assert (sample_config.paths.reports_dir / "latest.html").exists()
+    latest_json_file = sample_config.paths.reports_dir / "latest.json"
+    assert latest_json_file.exists()
+    parsed_json = json.loads(latest_json_file.read_text(encoding="utf-8"))
+    assert parsed_json["total_offers"] == len(parsed_json["offers"]) > 0
 
-    # 覆蓋率 < 80% 保護測試：僅傳入 r1_shard（50% 覆蓋）不可覆蓋既有的 latest.html
+    # 覆蓋率 < 80% 保護測試：僅傳入 r1_shard（50% 覆蓋）不可覆蓋既有的 latest.html 與 latest.json
     latest_file = sample_config.paths.reports_dir / "latest.html"
     latest_file.write_text("KEEP_GOOD_LATEST", encoding="utf-8")
+    latest_json_file.write_text('{"keep":"good"}', encoding="utf-8")
     summary_low = run_merge_pipeline(
         sample_config, shard_paths=[r1_shard], no_email=True, dry_run=False, today=date(2026, 12, 6), db=tmp_db
     )
     assert summary_low.status == "degraded"
     assert latest_file.read_text(encoding="utf-8") == "KEEP_GOOD_LATEST"
+    assert latest_json_file.read_text(encoding="utf-8") == '{"keep":"good"}'
 
 
 def test_reporter_clarify_copy_and_payload_metadata(
@@ -1457,4 +1463,82 @@ def test_reporter_price_google_pill_and_dusk_book_button(
     assert "62天最低</span>" not in html
     assert "口徑" not in html
     assert "裸價" not in html
+
+
+def test_generate_reports_writes_readable_latest_json(
+    sample_config: AppConfig,
+    tmp_db: FlightDatabase,
+) -> None:
+    cal = HolidayCalendar(sample_config.holidays, years=[2026, 2027])
+    ins_low = PriceInsights(
+        price_level=1,
+        current_low=5400,
+        range_low=6200,
+        range_high=8900,
+        typical_price=6990,
+        hist_62d_min=5400,
+        hist_62d_max=9800,
+    )
+    good_offer = make_offer(
+        airline_name="台灣虎航",
+        carrier_type="lcc",
+        price=5400,
+        depart_time="14:45",
+        booking_url="https://www.google.com/travel/flights?tfs=abc123&hl=zh-TW&curr=TWD",
+        price_insights=ins_low,
+    )
+    bad_url_offer = make_offer(
+        airline_name="樂桃航空",
+        carrier_type="lcc",
+        price=12000,
+        depart_time="08:00",
+        booking_url="javascript:alert(1)",
+    )
+    res = evaluate_offers([good_offer, bad_url_offer], config=sample_config, calendar=cal, db=tmp_db)
+    reports_dir = sample_config.paths.reports_dir
+    latest_json_path = reports_dir / "latest.json"
+
+    # update_latest=False 不應產生或覆蓋 latest.json
+    generate_reports(
+        res,
+        reports_dir=reports_dir,
+        long_weekends=[],
+        generated_at=datetime(2026, 12, 15, 10, 21, 0),
+        config=sample_config,
+        update_latest=False,
+    )
+    assert not latest_json_path.exists()
+
+    # update_latest=True 產出扁平結構化 latest.json
+    generate_reports(
+        res,
+        reports_dir=reports_dir,
+        long_weekends=[],
+        generated_at=datetime(2026, 12, 15, 10, 21, 0),
+        config=sample_config,
+        update_latest=True,
+    )
+    assert latest_json_path.exists()
+    data = json.loads(latest_json_path.read_text(encoding="utf-8"))
+    assert data["generated_at"] == "2026-12-15T10:21:00+08:00"
+    assert data["currency"] == "TWD"
+    assert data["total_offers"] == 2
+    assert len(data["offers"]) == 2
+
+    first, second = data["offers"]
+    assert first["origin"] == "TPE"
+    assert first["dest"] == "NRT"
+    assert first["price"] == 5400
+    assert first["baggage_fee"] == sample_config.general.lcc_baggage_estimate_twd
+    assert first["effective_price"] == 5400 + sample_config.general.lcc_baggage_estimate_twd
+    assert first["threshold_price"] > 0
+    assert first["stops"] == 0
+    assert first["booking_url"].startswith("https://www.google.com/travel/flights?tfs=")
+    assert "google_62d_low" in first["signals"]
+    assert first["google_insight"]
+    assert "dest_holidays" not in first
+
+    assert second["booking_url"] == "#"
+    assert "signals" not in second
+    assert "google_insight" not in second
 

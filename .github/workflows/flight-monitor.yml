@@ -485,8 +485,11 @@ jobs:
         run: |
           mkdir -p _site
           cp reports/latest.html _site/index.html
+          if [ -f reports/latest.json ]; then
+            cp reports/latest.json _site/latest.json
+          fi
           touch _site/.nojekyll
-          printf "User-agent: *\nDisallow: /\n" > _site/robots.txt
+          printf "User-agent: *\nAllow: /latest.json\nDisallow: /\n" > _site/robots.txt
 
       - name: Configure GitHub Pages
         if: success() && hashFiles('_site/index.html') != ''
