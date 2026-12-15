@@ -1542,3 +1542,74 @@ def test_generate_reports_writes_readable_latest_json(
     assert "signals" not in second
     assert "google_insight" not in second
 
+
+def test_reporter_date_and_month_filter_controls(
+    sample_config: AppConfig,
+    tmp_db: FlightDatabase,
+) -> None:
+    cal = HolidayCalendar(sample_config.holidays, years=[2026, 2027])
+    offers = [
+        make_offer(
+            airline_name="台灣虎航",
+            carrier_type="lcc",
+            price=5400,
+            depart_date=date(2026, 12, 25),
+            return_date=date(2026, 12, 29),
+            depart_time="10:30",
+        ),
+        make_offer(
+            airline_name="長榮航空",
+            carrier_type="fsc",
+            price=10500,
+            depart_date=date(2027, 1, 15),
+            return_date=date(2027, 1, 19),
+            depart_time="09:15",
+        ),
+        make_offer(
+            airline_name="中華航空",
+            carrier_type="fsc",
+            price=11000,
+            depart_date=date(2027, 2, 20),
+            return_date=date(2027, 2, 24),
+            depart_time="14:00",
+        ),
+    ]
+    res = evaluate_offers(offers, config=sample_config, calendar=cal, db=tmp_db)
+    html_path, _ = generate_reports(
+        res,
+        reports_dir=sample_config.paths.reports_dir,
+        long_weekends=[],
+        config=sample_config,
+        update_latest=False,
+    )
+    html = html_path.read_text(encoding="utf-8")
+    assert 'id="date-filter-bar"' in html
+    assert 'id="month-chips"' in html
+    assert 'id="f-date-from"' in html
+    assert 'id="f-date-to"' in html
+    assert 'id="city-band-note"' in html
+    assert "function matchesDateFilter(" in html
+    assert "function getDatePool(" in html
+    assert "function isValidIsoDate(" in html
+    assert "function formatMonthPillLabel(" in html
+    assert "function isMonthChipPressed(" in html
+    assert "hasSelectedCard" in html
+    assert 'p.set("m"' in html
+    assert 'p.set("df"' in html
+    assert 'p.set("dt"' in html
+    assert "口徑" not in html
+    assert "裸價" not in html
+
+    empty_res = evaluate_offers([], config=sample_config, calendar=cal, db=tmp_db)
+    empty_html_path, _ = generate_reports(
+        empty_res,
+        reports_dir=sample_config.paths.reports_dir,
+        long_weekends=[],
+        config=sample_config,
+        update_latest=False,
+    )
+    empty_html = empty_html_path.read_text(encoding="utf-8")
+    assert 'id="date-filter-bar"' in empty_html
+    assert '"offers":[]' in empty_html
+
+

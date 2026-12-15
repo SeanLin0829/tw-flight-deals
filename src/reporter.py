@@ -1007,6 +1007,51 @@ svg { display: block; }
   cursor: default;
   pointer-events: none;
 }
+.date-filter-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-xs) var(--space-sm);
+  flex-wrap: wrap;
+  margin-top: var(--space-sm);
+  padding-top: var(--space-sm);
+  border-top: 1px solid var(--color-well-rule);
+}
+.date-months {
+  display: flex;
+  align-items: center;
+  gap: var(--space-xs);
+  flex-wrap: wrap;
+}
+.date-range-group {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-2xs);
+  flex-wrap: wrap;
+}
+.date-range-label {
+  font-size: var(--text-xs);
+  font-weight: 600;
+  color: var(--color-well-muted);
+  white-space: nowrap;
+  margin-right: 2px;
+}
+.date-input {
+  height: 36px;
+  padding: 0 var(--space-xs);
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--color-well-rule);
+  background: var(--color-well-card);
+  color: var(--color-well-ink);
+  font-size: var(--text-xs);
+  font-variant-numeric: tabular-nums;
+}
+.date-input:hover { border-color: var(--color-well-ink); }
+.date-sep {
+  font-size: var(--text-xs);
+  color: var(--color-well-muted);
+  user-select: none;
+}
 .well-mode-bar {
   display: flex;
   align-items: center;
@@ -1554,7 +1599,7 @@ details.threshold-drawer .table-scroll { overflow-x: auto; }
 }
 @media (max-width: 52rem) {
   .mobile-sort-wrap { display: inline-flex; }
-  .w-chip, .seg-btn, .mode-pill, .pager-btn, .empty-btn-primary { min-height: 44px; }
+  .w-chip, .seg-btn, .mode-pill, .pager-btn, .empty-btn-primary, .date-input { min-height: 44px; }
   .active-pill, .expand-btn { min-height: 36px; }
   .star-btn { width: 40px; height: 40px; margin: -6px 0 -6px -8px; }
   .w-link { width: auto; min-height: 44px; padding: 8px 16px; }
@@ -1603,6 +1648,8 @@ details.threshold-drawer .table-scroll { overflow-x: auto; }
   .city-strip-wrap::before, .city-strip-wrap::after { width: 24px; }
   .strip-nav { display: none !important; }
   .more-grid { grid-template-columns: 1fr; }
+  .date-range-group { width: 100%; }
+  .date-input { flex: 1; min-width: 132px; }
   .route-title { flex-wrap: wrap; white-space: normal; }
   .route-title .cell-main { white-space: nowrap; }
   .offers-table tbody tr td.col-price .g-pill { white-space: normal; text-align: right; max-width: min(172px, 46vw); }
@@ -1687,7 +1734,7 @@ details.threshold-drawer .table-scroll { overflow-x: auto; }
         <h2 class="band-title">選擇目的地城市</h2>
         <div class="country-tabs" id="country-tabs" role="group" aria-label="依國家篩選"></div>
       </div>
-      <span class="band-note">可左右滑動並點擊城市卡片，連動篩選下方清單與走勢圖</span>
+      <span id="city-band-note" class="band-note">可左右滑動並點擊城市卡片，連動篩選下方清單與走勢圖</span>
     </div>
     <div class="city-strip-wrap">
       <button id="strip-prev" class="strip-nav prev" type="button" aria-label="向左捲動城市列表" hidden>‹</button>
@@ -1715,6 +1762,16 @@ details.threshold-drawer .table-scroll { overflow-x: auto; }
           <button id="btn-toggle-chart" class="w-chip" type="button" aria-expanded="false" aria-controls="chart-drawer">走勢圖</button>
           <button id="btn-more-filters" class="w-chip" type="button" aria-expanded="false" aria-controls="more-filters-drawer">更多篩選<span id="more-count-badge"></span></button>
           <button id="btn-reset" class="w-chip" type="button" disabled>重設</button>
+        </div>
+      </div>
+
+      <div id="date-filter-bar" class="date-filter-bar" role="group" aria-label="出發月份與日期區間篩選">
+        <div class="date-months" id="month-chips" role="group" aria-label="依出發月份快篩"></div>
+        <div class="date-range-group" role="group" aria-label="自訂出發日期區間">
+          <label class="date-range-label" for="f-date-from">出發日</label>
+          <input id="f-date-from" class="date-input" type="date" aria-label="出發最早日期" />
+          <span class="date-sep" aria-hidden="true">–</span>
+          <input id="f-date-to" class="date-input" type="date" aria-label="出發最晚日期" />
         </div>
       </div>
 
@@ -1984,6 +2041,19 @@ details.threshold-drawer .table-scroll { overflow-x: auto; }
         .map((b) => b.dataset.lw)
         .filter(Boolean)
     );
+    const ISO_DATE_RE = /^(\d{4})-(\d{2})-(\d{2})$/;
+    function isValidIsoDate(s) {
+      const m = ISO_DATE_RE.exec(String(s || "").trim());
+      if (!m) return false;
+      const y = Number(m[1]), mo = Number(m[2]), d = Number(m[3]);
+      const dt = new Date(Date.UTC(y, mo - 1, d));
+      return dt.getUTCFullYear() === y && dt.getUTCMonth() === mo - 1 && dt.getUTCDate() === d;
+    }
+    const _ALL_DEP_DATES = Array.from(new Set(OFFERS.map((o) => o.depart_date).filter(isValidIsoDate))).sort();
+    const DATA_MIN_DATE = _ALL_DEP_DATES.length ? _ALL_DEP_DATES[0] : "";
+    const DATA_MAX_DATE = _ALL_DEP_DATES.length ? _ALL_DEP_DATES[_ALL_DEP_DATES.length - 1] : "";
+    const ALL_MONTHS = Array.from(new Set(_ALL_DEP_DATES.map((d) => d.slice(0, 7)))).sort();
+    const VALID_MONTHS = new Set(ALL_MONTHS);
     const DEFAULT_EXCLUDE_REDEYE = Boolean(PAYLOAD.exclude_redeye);
 
     let starredSet = new Set();
@@ -2003,6 +2073,9 @@ details.threshold-drawer .table-scroll { overflow-x: auto; }
       lowPtoOnly: false,
       starredOnly: false,
       groupDates: true,
+      month: "",
+      dateFrom: "",
+      dateTo: "",
       country: "",
       city: "",
       search: "",
@@ -2090,6 +2163,32 @@ details.threshold-drawer .table-scroll { overflow-x: auto; }
       _cachedPoolKey = key;
       _cachedBasePool = OFFERS.filter((o) => !state.excludeRedEye || !o.is_red_eye).map(evalRow);
       return _cachedBasePool;
+    }
+
+    function matchesDateFilter(o) {
+      if (state.month && !o.depart_date.startsWith(state.month + "-")) return false;
+      if (state.dateFrom && o.depart_date < state.dateFrom) return false;
+      if (state.dateTo && o.depart_date > state.dateTo) return false;
+      return true;
+    }
+    function getDatePool(pool) {
+      if (!state.month && !state.dateFrom && !state.dateTo) return pool;
+      return pool.filter((ev) => matchesDateFilter(ev.o));
+    }
+    function formatMonthPillLabel(ym, prevYm) {
+      const y = ym.slice(0, 4);
+      const m = Number(ym.slice(5, 7));
+      return prevYm && prevYm.slice(0, 4) !== y ? `${y}/${m}月` : `${m}月`;
+    }
+    function formatDateScopeLabel() {
+      if (state.month) return state.month.replace("-", "/");
+      const fmtMd = (iso) => `${iso.slice(5, 7)}/${iso.slice(8, 10)}`;
+      if (state.dateFrom && state.dateTo) {
+        return state.dateFrom === state.dateTo ? fmtMd(state.dateFrom) : `${fmtMd(state.dateFrom)}～${fmtMd(state.dateTo)}`;
+      }
+      if (state.dateFrom) return `${fmtMd(state.dateFrom)} 起`;
+      if (state.dateTo) return `${fmtMd(state.dateTo)} 止`;
+      return "";
     }
 
     /* GSAP Dusk Editorial Motion Controller (graceful fallback when offline or prefers-reduced-motion) */
@@ -3179,7 +3278,15 @@ details.threshold-drawer .table-scroll { overflow-x: auto; }
 
     /* Single-Row Horizontal Scroll City Strip */
     function renderCityStrip(pool) {
-      const scopedPool = state.country ? pool.filter((ev) => ev.o.dest_country === state.country) : pool;
+      const cityNoteEl = document.getElementById("city-band-note");
+      if (cityNoteEl) {
+        const scopeLabel = formatDateScopeLabel();
+        cityNoteEl.textContent = scopeLabel
+          ? `目前顯示 ${scopeLabel} 出發最低價 · 點擊城市卡片可篩選下方清單`
+          : "可左右滑動並點擊城市卡片，連動篩選下方清單與走勢圖";
+      }
+      const datePool = getDatePool(pool);
+      const scopedPool = state.country ? datePool.filter((ev) => ev.o.dest_country === state.country) : datePool;
       const byCity = new Map();
       scopedPool.forEach((ev) => {
         const c = ev.o.dest_city_name;
@@ -3193,6 +3300,16 @@ details.threshold-drawer .table-scroll { overflow-x: auto; }
       }).sort((a, b) => a.best.price - b.best.price);
 
       const strip = document.getElementById("city-strip");
+      if (!cards.length) {
+        _renderedCityOrderKey = "";
+        strip.classList.remove("has-selection");
+        const hasDateScope = Boolean(state.month || state.dateFrom || state.dateTo);
+        strip.innerHTML = `<p class="band-note">${hasDateScope ? "此日期區間暫無直飛航班，請調整出發月份或日期範圍" : "目前條件暫無直飛航班"}</p>`;
+        Motion.setHeroCity("");
+        requestAnimationFrame(updateStripNav);
+        return;
+      }
+      const hasSelectedCard = Boolean(state.city) && cards.some((c) => c.city === state.city);
       const orderKey = `${state.country}::${cards.map((c) => c.city).join("|")}`;
 
       if (_renderedCityOrderKey === orderKey && strip.children.length === cards.length) {
@@ -3207,8 +3324,8 @@ details.threshold-drawer .table-scroll { overflow-x: auto; }
           }
           if (airEl) airEl.textContent = best.o.airline_name;
         });
-        strip.classList.toggle("has-selection", Boolean(state.city));
-        Motion.setHeroCity(state.city);
+        strip.classList.toggle("has-selection", hasSelectedCard);
+        Motion.setHeroCity(hasSelectedCard ? state.city : "");
         requestAnimationFrame(updateStripNav);
         return;
       }
@@ -3220,7 +3337,7 @@ details.threshold-drawer .table-scroll { overflow-x: auto; }
       });
 
       _renderedCityOrderKey = orderKey;
-      strip.classList.toggle("has-selection", Boolean(state.city));
+      strip.classList.toggle("has-selection", hasSelectedCard);
       strip.innerHTML = cards.map(({ city, best }) => {
         const ph = CITY_PHOTOS[city] || null;
         const imgUrl = ph ? safeUrl(ph.url) : "#";
@@ -3258,7 +3375,7 @@ details.threshold-drawer .table-scroll { overflow-x: auto; }
       });
 
       Motion.bindCityCards();
-      Motion.setHeroCity(state.city);
+      Motion.setHeroCity(hasSelectedCard ? state.city : "");
       requestAnimationFrame(updateStripNav);
     }
 
@@ -3277,6 +3394,10 @@ details.threshold-drawer .table-scroll { overflow-x: auto; }
     const moreDrawer = document.getElementById("more-filters-drawer");
     const btnReset = document.getElementById("btn-reset");
     const btnShareLink = document.getElementById("btn-share-link");
+    const dateFilterBar = document.getElementById("date-filter-bar");
+    const monthChipsEl = document.getElementById("month-chips");
+    const dateFromEl = document.getElementById("f-date-from");
+    const dateToEl = document.getElementById("f-date-to");
 
     const skipLinkEl = document.querySelector(".skip-link");
     if (skipLinkEl) {
@@ -3420,6 +3541,95 @@ details.threshold-drawer .table-scroll { overflow-x: auto; }
     bindInput("f-origin", "origin");
     bindInput("f-tier", "tierFilter");
 
+    function isMonthChipPressed(ym) {
+      return ym ? state.month === ym : (!state.month && !state.dateFrom && !state.dateTo);
+    }
+
+    function syncDateInputsUi() {
+      if (dateFromEl) {
+        if (DATA_MIN_DATE) dateFromEl.min = DATA_MIN_DATE;
+        else dateFromEl.removeAttribute("min");
+        if (DATA_MAX_DATE) dateFromEl.max = DATA_MAX_DATE;
+        else dateFromEl.removeAttribute("max");
+        dateFromEl.value = state.dateFrom;
+      }
+      if (dateToEl) {
+        if (DATA_MIN_DATE) dateToEl.min = DATA_MIN_DATE;
+        else dateToEl.removeAttribute("min");
+        if (DATA_MAX_DATE) dateToEl.max = DATA_MAX_DATE;
+        else dateToEl.removeAttribute("max");
+        dateToEl.value = state.dateTo;
+      }
+      if (monthChipsEl) {
+        monthChipsEl.querySelectorAll(".w-chip").forEach((b) => {
+          b.setAttribute("aria-pressed", String(isMonthChipPressed(b.dataset.month || "")));
+        });
+      }
+    }
+
+    function applyDateFilterChange() {
+      state.page = 1;
+      syncDateInputsUi();
+      const base = getBasePool();
+      renderCityStrip(base);
+      resetStripScrollInstant();
+      renderTableSection(base, { animateRows: true });
+      if (btnToggleChart.getAttribute("aria-expanded") === "true") renderTrendChart();
+    }
+
+    function renderMonthChips(basePool) {
+      if (!dateFilterBar || !monthChipsEl) return;
+      const months = Array.from(new Set(basePool.map((ev) => ev.o.depart_date.slice(0, 7)).filter((ym) => VALID_MONTHS.has(ym)))).sort();
+      if (!months.length) {
+        dateFilterBar.classList.add("hidden");
+        monthChipsEl.innerHTML = "";
+        return;
+      }
+      dateFilterBar.classList.remove("hidden");
+      const items = [{ ym: "", label: "全部月份" }].concat(
+        months.map((ym, idx) => ({ ym, label: formatMonthPillLabel(ym, months[idx - 1]) }))
+      );
+      monthChipsEl.innerHTML = items.map(({ ym, label }) => `
+        <button class="w-chip" type="button" data-month="${esc(ym)}" aria-pressed="${isMonthChipPressed(ym)}">${esc(label)}</button>
+      `).join("");
+      monthChipsEl.querySelectorAll(".w-chip").forEach((btn) => {
+        btn.addEventListener("click", () => {
+          const picked = btn.dataset.month || "";
+          state.month = picked ? (state.month === picked ? "" : picked) : "";
+          state.dateFrom = "";
+          state.dateTo = "";
+          applyDateFilterChange();
+        });
+      });
+    }
+
+    if (dateFromEl) {
+      dateFromEl.addEventListener("change", () => {
+        const raw = dateFromEl.value.trim();
+        if (raw && !isValidIsoDate(raw)) {
+          dateFromEl.value = state.dateFrom;
+          return;
+        }
+        state.dateFrom = raw;
+        if (state.dateFrom || state.dateTo) state.month = "";
+        if (state.dateFrom && state.dateTo && state.dateFrom > state.dateTo) state.dateTo = state.dateFrom;
+        applyDateFilterChange();
+      });
+    }
+    if (dateToEl) {
+      dateToEl.addEventListener("change", () => {
+        const raw = dateToEl.value.trim();
+        if (raw && !isValidIsoDate(raw)) {
+          dateToEl.value = state.dateTo;
+          return;
+        }
+        state.dateTo = raw;
+        if (state.dateFrom || state.dateTo) state.month = "";
+        if (state.dateFrom && state.dateTo && state.dateTo < state.dateFrom) state.dateFrom = state.dateTo;
+        applyDateFilterChange();
+      });
+    }
+
     /* URL Hash State Persistence (works on GitHub Pages and local file://) */
     function buildHashString() {
       const p = new URLSearchParams();
@@ -3431,6 +3641,9 @@ details.threshold-drawer .table-scroll { overflow-x: auto; }
       if (state.lowPtoOnly) p.set("pto", "1");
       if (state.starredOnly) p.set("star", "1");
       if (!state.groupDates) p.set("grp", "0");
+      if (state.month) p.set("m", state.month);
+      if (state.dateFrom) p.set("df", state.dateFrom);
+      if (state.dateTo) p.set("dt", state.dateTo);
       if (state.country) p.set("ctry", state.country);
       if (state.city) p.set("city", state.city);
       if (state.search) p.set("q", state.search);
@@ -3460,7 +3673,8 @@ details.threshold-drawer .table-scroll { overflow-x: auto; }
       }
       Object.assign(state, {
         viewMode: "deals", holidayOpen: false, holidayKeyword: "",
-        lowPtoOnly: false, starredOnly: false, groupDates: true, country: "", city: "", search: "", airline: "",
+        lowPtoOnly: false, starredOnly: false, groupDates: true, month: "", dateFrom: "", dateTo: "",
+        country: "", city: "", search: "", airline: "",
         carrier: "", origin: "", tierFilter: "", sortKey: "price", sortDir: "asc", page: 1
       });
     }
@@ -3491,6 +3705,19 @@ details.threshold-drawer .table-scroll { overflow-x: auto; }
       if (p.get("pto") === "1") state.lowPtoOnly = true;
       if (p.get("star") === "1") state.starredOnly = true;
       if (p.get("grp") === "0") state.groupDates = false;
+
+      const month = p.get("m") || "";
+      if (month && VALID_MONTHS.has(month)) state.month = month;
+      const df = (p.get("df") || "").trim();
+      const dt = (p.get("dt") || "").trim();
+      if (df && isValidIsoDate(df)) state.dateFrom = df;
+      if (dt && isValidIsoDate(dt)) state.dateTo = dt;
+      if (state.dateFrom && state.dateTo && state.dateFrom > state.dateTo) {
+        const tmp = state.dateFrom;
+        state.dateFrom = state.dateTo;
+        state.dateTo = tmp;
+      }
+      if (state.dateFrom || state.dateTo) state.month = "";
 
       const ctry = (p.get("ctry") || "").toUpperCase();
       if (ctry && VALID_COUNTRIES.has(ctry)) state.country = ctry;
@@ -3545,6 +3772,7 @@ details.threshold-drawer .table-scroll { overflow-x: auto; }
         if (el) el.value = val;
       });
       updateMoreFiltersBadge();
+      syncDateInputsUi();
       syncSortIndicators();
     }
 
@@ -3606,6 +3834,8 @@ details.threshold-drawer .table-scroll { overflow-x: auto; }
       const items = [];
       if (state.country) items.push({ key: "country", label: `國家：${COUNTRY_LABELS[state.country] || state.country}` });
       if (state.city) items.push({ key: "city", label: `城市：${state.city}` });
+      if (state.month) items.push({ key: "month", label: `月份：${state.month.replace("-", "/")}` });
+      if (state.dateFrom || state.dateTo) items.push({ key: "dateRange", label: `出發日：${formatDateScopeLabel()}` });
       if (state.viewMode === "all") items.push({ key: "viewMode", label: "顯示全部航班" });
       if (state.viewMode === "inv") items.push({ key: "viewMode", label: "傳航比廉航便宜" });
       if (state.holidayOpen) items.push({ key: "holiday", label: state.holidayKeyword ? `連假：${state.holidayKeyword}` : "台灣連假" });
@@ -3651,6 +3881,8 @@ details.threshold-drawer .table-scroll { overflow-x: auto; }
             syncCitySelectionUi(null);
             if (btnToggleChart.getAttribute("aria-expanded") === "true") renderTrendChart();
           }
+          else if (k === "month") { state.month = ""; applyDateFilterChange(); return; }
+          else if (k === "dateRange") { state.dateFrom = ""; state.dateTo = ""; applyDateFilterChange(); return; }
           else if (k === "viewMode") { state.viewMode = "deals"; syncViewModeUi(); }
           else if (k === "holiday") {
             state.holidayOpen = false;
@@ -3771,6 +4003,7 @@ details.threshold-drawer .table-scroll { overflow-x: auto; }
 
     function matchesContextFilters(ev, kw) {
       const o = ev.o;
+      if (!matchesDateFilter(o)) return false;
       if (state.country && o.dest_country !== state.country) return false;
       if (state.city && o.dest_city_name !== state.city) return false;
       if (state.holidayOpen && o.trip_category !== "holiday") return false;
@@ -3792,6 +4025,7 @@ details.threshold-drawer .table-scroll { overflow-x: auto; }
       let msg = "";
       const actions = [];
       const hasExtraFilters = Boolean(
+        state.month || state.dateFrom || state.dateTo ||
         state.country || state.city || state.holidayOpen || state.lowPtoOnly ||
         state.search || state.airline || state.carrier || state.origin || state.tierFilter
       );
@@ -4136,7 +4370,7 @@ details.threshold-drawer .table-scroll { overflow-x: auto; }
 
     /* Collapsible 4-Month Trend Chart */
     function renderTrendChart() {
-      const basePool = getBasePool();
+      const basePool = getDatePool(getBasePool());
       const pool = state.country ? basePool.filter((e) => e.o.dest_country === state.country) : basePool;
       const cities = Array.from(new Set(pool.map((e) => e.o.dest_city_name)));
       if (!cities.includes(state.chartCity) && cities.length) state.chartCity = cities[0];
@@ -4155,7 +4389,11 @@ details.threshold-drawer .table-scroll { overflow-x: auto; }
       tooltip.classList.remove("visible");
 
       const cityItems = pool.filter((e) => e.o.dest_city_name === state.chartCity);
-      if (!cityItems.length) { svg.innerHTML = ""; summaryEl.textContent = ""; return; }
+      if (!cityItems.length) {
+        svg.innerHTML = "";
+        summaryEl.textContent = (state.month || state.dateFrom || state.dateTo) ? "此日期區間暫無走勢資料" : "";
+        return;
+      }
 
       // 單趟 O(N) 聚合每日最低價與連假標記，消除 O(D*N) 巢狀 filter/sort
       const byDate = new Map();
@@ -4287,6 +4525,10 @@ details.threshold-drawer .table-scroll { overflow-x: auto; }
     function renderAll(opts = {}) {
       const { animateHero = false, animateRows = false } = opts;
       const pool = getBasePool();
+      const validMonthsInPool = new Set(pool.map((ev) => ev.o.depart_date.slice(0, 7)).filter((ym) => VALID_MONTHS.has(ym)));
+      if (state.month && !validMonthsInPool.has(state.month)) {
+        state.month = "";
+      }
       // 切換含行李／排除紅眼後校正已失效的國家與城市選取，避免幽靈篩選造成全空或全卡壓暗
       const validCountries = new Set(pool.map((ev) => ev.o.dest_country).filter(Boolean));
       if (state.country && (validCountries.size <= 1 || !validCountries.has(state.country))) {
@@ -4299,6 +4541,8 @@ details.threshold-drawer .table-scroll { overflow-x: auto; }
       updateStarCount();
       renderHeroSteals(pool, animateHero);
       renderCountryTabs(pool);
+      renderMonthChips(pool);
+      syncDateInputsUi();
       renderCityStrip(pool);
       renderTableSection(pool, { animateRows });
       if (btnToggleChart.getAttribute("aria-expanded") === "true") renderTrendChart();
