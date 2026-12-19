@@ -717,11 +717,15 @@ svg { display: block; }
 }
 .acc-img {
   position: absolute;
-  inset: 0;
-  width: 100%;
+  top: 0;
+  left: 50%;
+  translate: -50% 0;
+  width: max(100%, 380px);
   height: 100%;
+  max-width: none;
   object-fit: cover;
   transform: scale(1.03);
+  backface-visibility: hidden;
   transition: transform 360ms cubic-bezier(0.22, 1, 0.36, 1), opacity var(--dur-med) ease;
   opacity: 0.80;
 }
@@ -1813,6 +1817,9 @@ body.sheet-locked .back-top { opacity: 0; visibility: hidden; pointer-events: no
   }
   .acc-img,
   .acc-panel.is-open .acc-img {
+    left: 0;
+    translate: none;
+    width: 100%;
     transform: none;
     opacity: 0.94;
   }
