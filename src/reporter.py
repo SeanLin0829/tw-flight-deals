@@ -2719,7 +2719,6 @@ body.sheet-locked .back-top { opacity: 0; visibility: hidden; pointer-events: no
     let _hashSyncTimer = null;
     let _monthClickSeq = 0;
     let _isComposing = false;
-    let _accordionHoverTimer = 0;
     let _accordionOrderedPoolKey = "";
 
     const _countryBtnMap = new Map();
@@ -3490,15 +3489,8 @@ body.sheet-locked .back-top { opacity: 0; visibility: hidden; pointer-events: no
         btn.classList.add("is-open");
         _openAccordionEl = btn;
       };
-      btn.addEventListener("mouseenter", () => {
-        clearTimeout(_accordionHoverTimer);
-        _accordionHoverTimer = setTimeout(activatePanel, 50);
-      });
-      btn.addEventListener("mouseleave", () => clearTimeout(_accordionHoverTimer));
-      btn.addEventListener("focus", () => {
-        clearTimeout(_accordionHoverTimer);
-        activatePanel();
-      });
+      btn.addEventListener("mouseenter", activatePanel);
+      btn.addEventListener("focus", activatePanel);
       btn.addEventListener("click", () => {
         state.city = state.city === cityName ? "" : cityName;
         if (state.city) {
@@ -3531,7 +3523,6 @@ body.sheet-locked .back-top { opacity: 0; visibility: hidden; pointer-events: no
       const accKey = `${_cachedPoolMeta ? _cachedPoolMeta.poolKey : ""}|${dateKey || ""}|${state.country}|${state.city}`;
       if (accKey === _lastAccRenderKey) return;
       _lastAccRenderKey = accKey;
-      clearTimeout(_accordionHoverTimer);
 
       const noteEl = el("city-band-note");
       if (noteEl) {
