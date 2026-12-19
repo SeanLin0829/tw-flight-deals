@@ -65,7 +65,7 @@ CITY_PHOTOS: dict[str, dict[str, str]] = {
     },
 }
 
-HERO_PHOTO_URL = CITY_PHOTOS["東京"]["url"]
+HERO_PHOTO_URL = CITY_PHOTOS["大阪"]["url"]
 
 
 def _safe_json_for_script(obj: Any) -> str:
@@ -3120,7 +3120,7 @@ body.sheet-locked .back-top { opacity: 0; visibility: hidden; pointer-events: no
     function initAmbientPhoto() {
       if (_ambientLoaded || document.documentElement.dataset.theme === "light") return;
       const bgEl = el("ambient-bg");
-      const rawUrl = (CITY_PHOTOS["東京"] && CITY_PHOTOS["東京"].url) || HERO_FALLBACK_PHOTO;
+      const rawUrl = (CITY_PHOTOS["大阪"] && CITY_PHOTOS["大阪"].url) || HERO_FALLBACK_PHOTO;
       const photoUrl = safeUrl(rawUrl);
       if (!bgEl || photoUrl === "#") return;
       _ambientLoaded = true;
