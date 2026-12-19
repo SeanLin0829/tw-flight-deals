@@ -1,7 +1,7 @@
 ﻿<#
 .SYNOPSIS
     建立 Windows 工作排程器任務，搭配 BIOS 定時開機（免密碼自動進桌面，例：10:00）
-    於每天 10:05 隱藏視窗背景執行掃描與雲端同步，並在確認連續閒置無人使用時自動安全關機。
+    於每天 10:05 與 21:00 隱藏視窗背景執行掃描與雲端同步，並在確認連續閒置無人使用時自動安全關機。
 .DESCRIPTION
     - 預設採用「Interactive（免密碼自動登入桌面適用）」模式：
       1) 無需輸入 Windows 密碼、無需系統管理員權限即可直接註冊完成。
@@ -9,7 +9,7 @@
       3) 跑完後若偵測到您過去 10 分鐘內有動過滑鼠／鍵盤，完全不打擾也不關機；
          若連續閒置超過 10 分鐘（BIOS 自動開機無人操作），則跳出 60 秒置頂倒數提示視窗，無人取消即安全關機。
 .EXAMPLE
-    # 推薦（免密碼、一般 PowerShell 直接執行即可）：每天 10:05 執行＋無人操作自動關機
+    # 推薦（免密碼、一般 PowerShell 直接執行即可）：每天 10:05 與 21:00 執行＋無人操作自動關機
     powershell -ExecutionPolicy Bypass -File .\scripts\install_schedule.ps1
 
     # 自訂時段或閒置門檻（例如每天 10:05 與 22:05，閒置 15 分鐘才關機）
@@ -20,7 +20,7 @@
 #>
 param(
     [string]$TaskName = "TWFlightDealsMonitor",
-    [string[]]$RunTimes = @("10:05"),
+    [string[]]$RunTimes = @("10:05", "21:00"),
     [switch]$NoAutoShutdown,
     [int]$IdleMinutes = 10,
     [int]$ShutdownDelaySeconds = 60,
