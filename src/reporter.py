@@ -223,9 +223,9 @@ _HTML_TEMPLATE = _JINJA_ENV.from_string(
   --color-amber-bd: oklch(68% 0.120 26 / 0.44);
   --color-amber-ink: oklch(79% 0.115 26);
 
-  --color-early-soft: transparent;
-  --color-early-bd: transparent;
-  --color-early-text: var(--color-muted);
+  --color-early-soft: oklch(76% 0.088 215 / 0.18);
+  --color-early-bd: oklch(76% 0.088 215 / 0.48);
+  --color-early-text: oklch(86% 0.072 215);
 
   --color-focus: oklch(82% 0.116 74);
   --scrim-accordion: linear-gradient(180deg, oklch(8% 0.004 60 / 0.10) 0%, oklch(8% 0.004 60 / 0.36) 54%, oklch(7% 0.005 60 / 0.92) 100%);
@@ -294,9 +294,9 @@ _HTML_TEMPLATE = _JINJA_ENV.from_string(
   --color-amber-bd: oklch(50% 0.120 26 / 0.36);
   --color-amber-ink: oklch(43% 0.122 26);
 
-  --color-early-soft: transparent;
-  --color-early-bd: transparent;
-  --color-early-text: var(--color-muted);
+  --color-early-soft: oklch(52% 0.092 218 / 0.13);
+  --color-early-bd: oklch(48% 0.092 218 / 0.38);
+  --color-early-text: oklch(40% 0.092 218);
 
   --color-focus: oklch(47% 0.118 68);
   --shadow-glass: 0 4px 16px oklch(20% 0.015 250 / 0.07), 0 18px 40px -22px oklch(20% 0.015 250 / 0.14);
@@ -1341,7 +1341,6 @@ svg { display: block; }
   font-weight: 600;
 }
 .slot-tag.is-early-land {
-  padding: 0;
   background: var(--color-early-soft);
   border-color: var(--color-early-bd);
   color: var(--color-early-text);
