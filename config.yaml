@@ -16,8 +16,8 @@ general:
   # 成人人數與艙等
   adults: 1
   seat: "economy"
-  # 出發機場：松山 (TSA)、桃園 (TPE)
-  origins: ["TPE", "TSA"]
+  # 出發機場：桃園 (TPE)、台中 (RMQ)
+  origins: ["TPE", "RMQ"]
   # 報表中「純廉航加計來回 20kg 托運行李」試算預設金額（新台幣 TWD；真航空/Air Premia 已自動豁免）
   lcc_baggage_estimate_twd: 2200
   # 個人旅遊硬性條件：最多可接受請假 3 天、完全排除紅眼班機（00:00-05:59 起飛）
@@ -27,11 +27,11 @@ general:
   redeye_end_hour: 6
 
 scanner:
-  # 並行查詢數（雲端分片已改為單 IP 單線程 concurrency=1；本機單機預設 2）
+  # 並行查詢數（雲端分片由 workflow 覆寫為單 IP 單線程 concurrency=1；本機住宅 IP 預設 2）
   concurrency: 2
-  # 全域節流延遲區間（秒，單線程約 0.9~1.5s/req，每片 ~100 筆約 3 分鐘跑完）
-  delay_min_seconds: 0.90
-  delay_max_seconds: 1.50
+  # 全域節流延遲區間（秒，本機平均 1.40s/req 適度降速避開 Google 風控；雲端由 workflow 鎖定 1.20~2.00s）
+  delay_min_seconds: 1.15
+  delay_max_seconds: 1.65
   # 單次查詢重試次數（遇 429 / 5xx / 封鎖頁將自動重置連線並指數退避重試）
   max_retries: 2
   # 單次 HTTP 請求逾時（秒）與熔斷保護（連續失敗查詢筆數）
@@ -50,7 +50,11 @@ destinations:
     name: "沖繩"
     country: "JP"
     airports: ["OKA"]
-    origins: ["TPE"]
+    route_pairs:
+      - origin: "TPE"
+        dest: "OKA"
+      - origin: "RMQ"
+        dest: "OKA"
     # 日本短線：週五去4天(請2)、週六去4天(請2錯峰)、週四去5天(請3避週五高價)
     scan_combos: [[4, 4], [5, 4], [3, 5]]
     thresholds:
@@ -66,13 +70,13 @@ destinations:
   - code: "SEL"
     name: "首爾"
     country: "KR"
-    airports: ["ICN", "GMP"]
-    # 桃園飛仁川(ICN)、松山飛金浦(GMP)
+    airports: ["ICN"]
+    # 桃園飛仁川(ICN)、台中飛仁川(ICN)
     route_pairs:
       - origin: "TPE"
         dest: "ICN"
-      - origin: "TSA"
-        dest: "GMP"
+      - origin: "RMQ"
+        dest: "ICN"
     # 韓國支援最短 3 天 2 夜快閃（請1）+ 4 天（請2）+ 週四錯峰 5 天（請3）
     scan_combos: [[4, 3], [5, 3], [4, 4], [3, 5]]
     holiday_trip_durations: [3, 4, 5]
@@ -90,7 +94,11 @@ destinations:
     name: "釜山"
     country: "KR"
     airports: ["PUS"]
-    origins: ["TPE"]
+    route_pairs:
+      - origin: "TPE"
+        dest: "PUS"
+      - origin: "RMQ"
+        dest: "PUS"
     # 韓國支援最短 3 天 2 夜快閃（請1）+ 4 天（請2）+ 週四錯峰 5 天（請3）
     scan_combos: [[4, 3], [5, 3], [4, 4], [3, 5]]
     holiday_trip_durations: [3, 4, 5]
@@ -142,14 +150,14 @@ destinations:
     name: "東京"
     country: "JP"
     airports: ["NRT", "HND"]
-    # 桃園飛成田(NRT)/羽田(HND)、松山飛羽田(HND)
+    # 桃園飛成田(NRT)/羽田(HND)、台中飛成田(NRT)
     route_pairs:
       - origin: "TPE"
         dest: "NRT"
       - origin: "TPE"
         dest: "HND"
-      - origin: "TSA"
-        dest: "HND"
+      - origin: "RMQ"
+        dest: "NRT"
     scan_combos: [[3, 5], [4, 5], [5, 4]]
     thresholds:
       lcc:
@@ -165,7 +173,11 @@ destinations:
     name: "札幌"
     country: "JP"
     airports: ["CTS"]
-    origins: ["TPE"]
+    route_pairs:
+      - origin: "TPE"
+        dest: "CTS"
+      - origin: "RMQ"
+        dest: "CTS"
     scan_combos: [[3, 5], [4, 5], [5, 4]]
     thresholds:
       lcc:
@@ -181,8 +193,8 @@ destinations:
     name: "曼谷"
     country: "TH"
     airports: ["BKK"]
+    # 東南亞中線（僅查蘇凡納布 BKK）；RMQ 無常態直飛僅查 TPE
     origins: ["TPE"]
-    # 東南亞中線（僅查蘇凡納布 BKK）：週四去5天(請3)、週五去5天(請3)、週六去4天(請2)
     scan_combos: [[3, 5], [4, 5], [5, 4]]
     thresholds:
       lcc:

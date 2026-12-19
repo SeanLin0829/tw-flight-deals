@@ -4,7 +4,10 @@ from __future__ import annotations
 
 import json
 import logging
+import re
+import shutil
 import sqlite3
+import subprocess
 from datetime import date, datetime, timedelta
 from pathlib import Path
 from unittest.mock import patch
@@ -442,7 +445,7 @@ def test_reporter_xss_sanitization_mobile_sort_and_pruning(
     assert "<script>alert(1)</script>" not in html
     assert "javascript:alert(1)" not in html
     assert 'id="flight-data" type="application/json"' in html
-    assert 'id="mobile-sort"' in html
+    assert 'id="sort-select"' in html
     assert 'rel="noopener noreferrer"' in html
     assert len(list(sample_config.paths.reports_dir.glob("flight_report_*.html"))) == 3
 
@@ -595,7 +598,7 @@ def test_error_has_status_is_transient_and_does_not_trip_breaker(sample_config: 
         depart_date=date(2027, 1, 28),
         return_date=date(2027, 2, 1),
     )
-    assert calls["n"] == 2  # 最多輕量重試 1 次
+    assert calls["n"] == 3  # 本機模式最多輕量重試 2 次
     assert res.status == "error"
     assert cb.total_blocks == 0  # 不計入封鎖、不觸發熔斷與降速
     assert limiter._min_interval == 0.5
@@ -1333,15 +1336,16 @@ def test_reporter_clarify_copy_and_payload_metadata(
     assert "計價、行李估計與折數怎麼算？" in html
     assert "口徑" not in html
     assert "裸價" not in html
-    assert 'id="well-btn-baggage"' in html
+    assert 'id="btn-baggage"' in html
+    assert 'id="btn-theme"' in html
     assert 'id="active-filters-bar"' in html
     assert 'id="stale-badge"' in html
     assert "各城市特價判定門檻（來回含稅不含行李價上限）" in html
     assert "(config.yaml)" not in html
     assert "未來六個月廉航與傳航最低票價走勢圖" in html
-    assert "未來六個月最值得出發的班次" in html
     assert "城市代表攝影圖源：" in html
     assert "City photographs:" not in html
+    assert "展示用模擬資料" not in html
     assert "2026-12-11T10:30:15+08:00" in html
 
 
@@ -1362,42 +1366,35 @@ def test_reporter_harden_controls_a11y_and_empty_hero(
         update_latest=False,
     )
     html = html_with_lw.read_text(encoding="utf-8")
-    # F2: 動態口徑節點
+    # 動態說明節點
     assert 'id="hero-meta-redeye"' in html
-    assert 'id="price-col-label"' in html
-    assert 'id="well-status-hint"' in html
-    # F3: 單選檢視範圍 Segmented Control
-    assert 'class="seg-control"' in html
-    assert 'id="chip-deals"' in html
-    assert 'id="chip-inv"' in html
-    assert 'id="chip-all"' in html
-    # F8: 空狀態容器與隱藏目標
-    assert 'id="offers-table-wrap"' in html
-    assert 'id="offers-pager"' in html
+    assert 'id="sort-select"' in html
+    # 單選檢視範圍 Segmented Control
+    assert 'class="seg-group"' in html
+    assert 'id="view-deals"' in html
+    assert 'id="view-inv"' in html
+    assert 'id="view-all"' in html
+    # 空狀態容器、表格清單與分頁
+    assert 'id="index-list"' in html
+    assert 'id="pager"' in html
     assert 'data-empty-action' in html
-    # F11: URL Hash 同步與分享鈕
+    # URL Hash 同步與分享鈕
     assert 'id="btn-share-link"' in html
     assert "buildHashString" in html
     assert "hashchange" in html
-    # F12: Skip Link、aria-sort、連假抽屜 ARIA、走勢圖節點 aria-label
+    # Skip Link、連假抽屜 ARIA、走勢圖節點 aria-label
     assert 'class="skip-link" href="#flight-explorer"' in html
     assert 'id="flight-explorer" tabindex="-1"' in html
-    assert 'aria-sort="ascending"' in html
-    assert 'id="chip-hol" class="w-chip" type="button" aria-pressed="false" aria-expanded="false" aria-controls="holiday-drawer"' in html
+    assert 'id="chip-hol" class="e-chip" type="button" aria-pressed="false" aria-expanded="false" aria-controls="holiday-drawer"' in html
     assert 'id="trend-svg" class="chart-svg" viewBox="0 0 980 240" role="group"' in html
     assert 'role="img" tabindex="0" aria-label=' in html
-    # F13 & F15: 焦點歸還、分頁捲頂、Top-3 收藏星號與動態標題
+    # 焦點歸還、分頁捲頂、深淺色雙主題、快捷鍵與 Bottom Sheet
     assert "focusRestore" in html
     assert "scrollToExplorerTop" in html
-    assert "gr-star-btn" in html
-    assert "暫無符合條件的推薦班次" in html
-    # Polish: Noto Sans TC、color-scheme: light、無彩色 dark-glow、高對比星號與快捷鍵
+    assert ':root[data-theme="light"]' in html
+    assert "applyTheme" in html
+    assert 'id="sheet-body"' in html
     assert "Noto+Sans+TC:wght@400;500;600;700" in html
-    assert "color-scheme: light;" in html
-    assert "oklch(78% 0.10 274 / 0.55)" not in html
-    assert "oklch(83% 0.10 62 / 0.36)" not in html
-    assert "--color-well-star:" in html
-    assert "flashPrice" in html
     assert 'e.isComposing || e.keyCode === 229' in html
     assert 'e.key === "Escape"' in html
 
@@ -1446,22 +1443,18 @@ def test_reporter_price_google_pill_and_dusk_book_button(
         update_latest=False,
     )
     html = html_path.read_text(encoding="utf-8")
-    assert "--container: 1360px;" in html
-    assert ".bone-well :focus-visible { outline-color: var(--color-well-link); }" in html
-    assert '<th aria-sort="ascending"><button class="sort-btn" data-sort="price"' in html
+    assert "--container: 1380px;" in html
     assert "function parseGoogleNote(" in html
-    assert 'class="price-head"' in html
-    assert 'class="g-pill' in html
-    assert 'class="carrier-tag' in html
-    assert 'class="compare-sep"' in html
-    assert 'class="cell-sub cell-bare-note"' in html
-    assert 'class="cell-sub pto-meta"' in html
-    assert 'class="pto-dest-hol"' in html
-    assert "border: 1px solid var(--color-well-btn-bd);" in html
-    assert "background: var(--color-well-btn-hover);" in html
+    assert "function isEarlyLanding(" in html
+    assert 'class="folio-rail"' in html
+    assert 'class="folio-preview"' in html
+    assert 'class="folio-returns"' in html
+    assert 'class="seal-inv">傳航比廉航便宜</span>' in html
+    assert "票價已含托運" in html
+    assert "不含托運（加購約 +" in html
+    assert "抵達</span>" in html
     assert "Google 偏低・近 62 天最低（平常不含行李 $6,990）" in html
     assert "打穿Google低價" not in html
-    assert "62天最低</span>" not in html
     assert "口徑" not in html
     assert "裸價" not in html
 
@@ -1599,12 +1592,59 @@ def test_reporter_date_and_month_filter_controls(
     assert "function isValidIsoDate(" in html
     assert "function formatMonthPillLabel(" in html
     assert "function isMonthChipPressed(" in html
-    assert "hasSelectedCard" in html
+    assert "has-city-selection" in html
     assert 'p.set("m"' in html
+    assert "function setSelectedMonths(" in html
+    assert 'state.months.join(",")' in html
+    assert 'p.getAll("m").join(",")' in html
+    assert 'rawMonths.split(",")' in html
+    assert "meta.validMonths.has(" in html
+    assert "_monthSet.has(" in html
+    assert "依出發月份快篩（可複選）" in html
+    assert re.search(r"\bstate\.month\b", html) is None
     assert 'p.set("df"' in html
     assert 'p.set("dt"' in html
     assert "口徑" not in html
     assert "裸價" not in html
+
+    # 若環境具 Node.js，實跑抽出函式驗證月份複選狀態、文案與 Hash 邊界行為
+    node_bin = shutil.which("node")
+    if node_bin:
+        m_set = re.search(r"function setSelectedMonths\([\s\S]*?\n    \}", html)
+        m_fmt = re.search(r"function formatDateScopeLabel\([\s\S]*?\n    \}", html)
+        m_match = re.search(r"function matchesDateFilter\([\s\S]*?\n    \}", html)
+        m_press = re.search(r"function isMonthChipPressed\([\s\S]*?\n    \}", html)
+        assert m_set and m_fmt and m_match and m_press
+        js_check = "\n".join([
+            'const VALID_MONTHS = new Set(["2026-12", "2027-01", "2027-03", "2027-05"]);',
+            'const state = { months: [], dateFrom: "", dateTo: "" };',
+            'let _monthSet = new Set();',
+            m_set.group(0),
+            m_fmt.group(0),
+            m_match.group(0),
+            m_press.group(0),
+            'const eq = (a, b, msg) => { if (JSON.stringify(a) !== JSON.stringify(b)) throw new Error(msg + ": " + JSON.stringify(a) + " !== " + JSON.stringify(b)); };',
+            'setSelectedMonths(["2027-05", "2027-01", "bad", "2027-01", ""]);',
+            'eq(state.months, ["2027-01", "2027-05"], "dedupe+sort+whitelist");',
+            'eq(formatDateScopeLabel(), "2027/1月・5月", "same-year label");',
+            'eq(isMonthChipPressed(""), false, "all chip unpressed");',
+            'eq(isMonthChipPressed("2027-01"), true, "selected chip pressed");',
+            'eq(matchesDateFilter({ depart_date: "2027-01-15", depart_month: "2027-01" }), true, "match Jan");',
+            'eq(matchesDateFilter({ depart_date: "2027-03-15", depart_month: "2027-03" }), false, "exclude Mar");',
+            'setSelectedMonths(["2027-01", "2026-12", "2027-03"]);',
+            'eq(formatDateScopeLabel(), "2026/12月・2027/1月・3月", "cross-year label");',
+            'setSelectedMonths([]);',
+            'eq(formatDateScopeLabel(), "", "empty label");',
+            'eq(isMonthChipPressed(""), true, "all chip pressed");',
+            'const p1 = new URLSearchParams("m=2027-01%2C2027-03");',
+            'setSelectedMonths(p1.getAll("m").join(",").split(",").map((s) => s.trim()));',
+            'eq(state.months, ["2027-01", "2027-03"], "encoded comma hash");',
+            'const p2 = new URLSearchParams("m=2027-01&m=2027-05");',
+            'setSelectedMonths(p2.getAll("m").join(",").split(",").map((s) => s.trim()));',
+            'eq(state.months, ["2027-01", "2027-05"], "repeated m param");',
+        ])
+        proc = subprocess.run([node_bin, "-e", js_check], capture_output=True, text=True, check=False)
+        assert proc.returncode == 0, f"Node multi-select check failed: {proc.stderr}"
 
     empty_res = evaluate_offers([], config=sample_config, calendar=cal, db=tmp_db)
     empty_html_path, _ = generate_reports(
@@ -1617,5 +1657,51 @@ def test_reporter_date_and_month_filter_controls(
     empty_html = empty_html_path.read_text(encoding="utf-8")
     assert 'id="date-filter-bar"' in empty_html
     assert '"offers":[]' in empty_html
+
+
+def test_reporter_template_a_obsidian_palette_and_mobile_motion_details(
+    sample_config: AppConfig,
+    tmp_db: FlightDatabase,
+) -> None:
+    cal = HolidayCalendar(sample_config.holidays, years=[2026, 2027])
+    offer = make_offer(airline_name="台灣虎航", carrier_type="lcc", price=5400, depart_time="10:30")
+    res = evaluate_offers([offer], config=sample_config, calendar=cal, db=tmp_db)
+    html_path, _ = generate_reports(
+        res,
+        reports_dir=sample_config.paths.reports_dir,
+        long_weekends=[],
+        config=sample_config,
+        update_latest=False,
+    )
+    html = html_path.read_text(encoding="utf-8")
+    # 範本 A：曜石溫炭單層輕毛玻璃、陶土紅警示、S 級專屬金價、行動版去模糊高不透明補償與捲動鎖定
+    assert "--color-paper: oklch(12.5% 0.005 260);" in html
+    assert "--panel-blur: blur(10px) saturate(1.12);" in html
+    assert "--color-amber-ink: oklch(79% 0.115 26);" in html
+    assert ".index-row.is-tier-s .row-price-num" in html
+    assert ':root:not([data-theme="light"])' in html
+    assert "body.sheet-locked {" in html
+    assert "scrollbar-gutter: stable;" in html
+    assert "env(safe-area-inset-bottom, 0px)" in html
+    # DOM 持久化與動效升級（無 rowGlideIn 波浪位移、保留輕量換批淡入、回程微高亮、IME 搜尋防抖）
+    assert "rowGlideIn" not in html
+    assert "listBatchFade" in html
+    assert "function getOrCreateAccordionPanel(" in html
+    assert "function ensureFolioScaffold(" in html
+    assert "function shimmerOnce(" in html
+    assert "compositionstart" in html
+    # 效能（折疊子列延遲渲染）、三顆比價鈕單排與桌機右側活頁獨立捲動
+    assert 'data-hydrated="1"' in html
+    assert "grid-template-columns: minmax(0, 1.32fr) minmax(0, 1.02fr) minmax(0, 0.84fr);" in html
+    assert "max-height: calc(100dvh - 36px);" in html
+    assert ".folio-returns:has(.ret-list)" in html
+    assert "row_key:" in html
+    assert "--panel-surface:" in html
+    assert "content-visibility: auto;" in html
+    assert "scheduleHashSync" in html
+    assert "sameDateMap" in html
+    assert "口徑" not in html
+    assert "裸價" not in html
+
 
 

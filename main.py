@@ -67,14 +67,30 @@ def _print_calendar_preview(config: AppConfig, calendar: HolidayCalendar, max_wi
 
     total_queries = 0
     for dest_cfg in config.destinations:
-        windows = calendar.generate_search_windows_for_destination(config, dest_cfg, today=today)
+        default_windows = calendar.generate_search_windows_for_destination(config, dest_cfg, today=today)
         if max_windows is not None and max_windows > 0:
-            windows = windows[:max_windows]
-        q_cnt = len(windows) * len(dest_cfg.route_pairs)
+            default_windows = default_windows[:max_windows]
+        q_cnt = 0
+        route_parts: list[str] = []
+        for rp in dest_cfg.route_pairs:
+            if rp.scan_combos:
+                rp_windows = calendar.generate_search_windows_for_destination(
+                    config,
+                    dest_cfg,
+                    today=today,
+                    scan_combos_override=rp.scan_combos,
+                )
+                if max_windows is not None and max_windows > 0:
+                    rp_windows = rp_windows[:max_windows]
+                route_parts.append(f"{rp.origin}->{rp.dest}({len(rp_windows)})")
+            else:
+                rp_windows = default_windows
+                route_parts.append(f"{rp.origin}->{rp.dest}")
+            q_cnt += len(rp_windows)
         total_queries += q_cnt
-        routes_str = ", ".join(f"{rp.origin}->{rp.dest}" for rp in dest_cfg.route_pairs)
-        print(f"\n【{dest_cfg.name} ({dest_cfg.code})】航線：{routes_str}｜{len(windows)} 組日期（{q_cnt} 次查詢）")
-        for dep, ret in windows[:8]:
+        routes_str = ", ".join(route_parts)
+        print(f"\n【{dest_cfg.name} ({dest_cfg.code})】航線：{routes_str}｜預設 {len(default_windows)} 組日期（合計 {q_cnt} 次查詢）")
+        for dep, ret in default_windows[:8]:
             info = calendar.classify_trip(dep, ret, dest_cfg.country)
             dest_note = f" | 當地假日：{','.join(info.dest_holidays)}" if info.dest_holidays else ""
             print(
@@ -82,8 +98,8 @@ def _print_calendar_preview(config: AppConfig, calendar: HolidayCalendar, max_wi
                 f"[{info.total_days}天] | {info.trip_category_zh}: {info.holiday_label} "
                 f"| 需請假 {info.pto_days} 天{dest_note}"
             )
-        if len(windows) > 8:
-            print(f"  ... 其餘 {len(windows) - 8} 組日期略")
+        if len(default_windows) > 8:
+            print(f"  ... 其餘 {len(default_windows) - 8} 組日期略")
     print(f"\n>>> 全航線總計查詢數：{total_queries} 次\n")
 
 
@@ -97,7 +113,7 @@ def run_scan(args: argparse.Namespace) -> int:
         print("測試信已寄出！請檢查您的收件匣。")
         return 0
 
-    if args.days is not None or args.concurrency is not None:
+    if args.days is not None or args.concurrency is not None or args.delay_min is not None or args.delay_max is not None:
         if args.days is not None:
             override_days = int(args.days)
             if override_days < config.general.min_days_ahead:
@@ -110,6 +126,20 @@ def run_scan(args: argparse.Namespace) -> int:
             config = replace(config, general=replace(config.general, max_days_ahead=override_days))
         if args.concurrency is not None:
             config = replace(config, scanner=replace(config.scanner, concurrency=max(1, int(args.concurrency))))
+        if args.delay_min is not None or args.delay_max is not None:
+            dmin = float(args.delay_min) if args.delay_min is not None else config.scanner.delay_min_seconds
+            dmax = float(args.delay_max) if args.delay_max is not None else config.scanner.delay_max_seconds
+            if dmin < 0 or dmax < dmin:
+                logger.error(
+                    "無效的延遲區間：delay_min=%.3f, delay_max=%.3f",
+                    dmin,
+                    dmax,
+                )
+                return 1
+            config = replace(
+                config,
+                scanner=replace(config.scanner, delay_min_seconds=dmin, delay_max_seconds=dmax),
+            )
 
     today = today_taipei()
     calendar = HolidayCalendar(
@@ -189,10 +219,13 @@ def run_scan(args: argparse.Namespace) -> int:
         )
 
     # 終端機重點摘要
+    ok_cnt = max(0, summary.queries_executed - summary.queries_failed - summary.queries_empty)
+    skip_note = f"｜RMQ快取略過 {summary.queries_skipped_empty}" if summary.queries_skipped_empty > 0 else ""
     print("\n" + "=" * 68)
     print(
         f"掃描結束 [{summary.status.upper()}]！耗時：{summary.duration_seconds} 秒 "
-        f"| 查詢：{summary.queries_executed}/{summary.queries_planned}（失敗 {summary.queries_failed} / 封鎖 {summary.blocked_count}）"
+        f"| 查詢：{summary.queries_executed}/{summary.queries_planned}"
+        f"（有班 {ok_cnt} / 空班 {summary.queries_empty} / 失敗 {summary.queries_failed} / 封鎖 {summary.blocked_count}{skip_note}）"
     )
     if summary.analysis is None:
         print(f"異常摘要：{summary.error_summary}")
@@ -245,7 +278,7 @@ def run_scan(args: argparse.Namespace) -> int:
 
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
-        description="台北（松山／桃園）出發日韓泰越便宜機票監控工具",
+        description="台北（松山／桃園）與台中出發日韓泰越便宜機票監控工具",
     )
     parser.add_argument("--config", type=str, default=None, help="指定 config.yaml 路徑")
     parser.add_argument(
@@ -256,6 +289,8 @@ def build_parser() -> argparse.ArgumentParser:
     )
     parser.add_argument("--days", type=int, default=None, help="覆寫往後查詢天數（預設使用 config.yaml 的 90 天）")
     parser.add_argument("--concurrency", type=int, default=None, help="覆寫並行查詢數（雲端環境建議設為 2 降低限流風險）")
+    parser.add_argument("--delay-min", type=float, default=None, help="覆寫請求最小間隔秒數")
+    parser.add_argument("--delay-max", type=float, default=None, help="覆寫請求最大間隔秒數")
     parser.add_argument("--max-windows", type=int, default=None, help="限制每城市最多查詢幾組日期（測試用）")
     parser.add_argument("--no-email", action="store_true", help="只產出報表，不寄送 Email 通知")
     parser.add_argument("--dry-run", action="store_true", help="測試模式：不寫入資料庫也不寄信")

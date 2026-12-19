@@ -5,7 +5,7 @@ on:
   workflow_dispatch:
     inputs:
       cities:
-        description: "選填：僅測試特定城市（空白代表全部 7 城，例：SEL OKA）"
+        description: "選填：僅測試特定城市（空白代表全部 10 城，例：SEL OKA）"
         required: false
         default: ""
         type: string
@@ -95,10 +95,10 @@ jobs:
           if [ -n "$INPUT_CITIES" ]; then
             read -r -a CITY_ARR <<< "$INPUT_CITIES"
             echo "Manual test shard 0 for cities: ${CITY_ARR[*]}"
-            python main.py --cities "${CITY_ARR[@]}" --shard-index 0 --shard-total 1 --concurrency 1 --no-transient-retry --dump-offers "shards/r1-shard-0.json"
+            python main.py --cities "${CITY_ARR[@]}" --shard-index 0 --shard-total 1 --concurrency 1 --delay-min 1.20 --delay-max 2.00 --no-transient-retry --dump-offers "shards/r1-shard-0.json"
           else
             echo "Executing Round-1 shard ${SHARD_IDX}/6 on ${RUNNER_LABEL}"
-            python main.py --shard-index "$SHARD_IDX" --shard-total 6 --concurrency 1 --no-transient-retry --dump-offers "shards/r1-shard-${SHARD_IDX}.json"
+            python main.py --shard-index "$SHARD_IDX" --shard-total 6 --concurrency 1 --delay-min 1.20 --delay-max 2.00 --no-transient-retry --dump-offers "shards/r1-shard-${SHARD_IDX}.json"
           fi
 
       - name: Upload Round-1 shard artifact
@@ -231,7 +231,7 @@ jobs:
             exit 0
           fi
           echo "Executing Round-2 backfill shard ${BSHARD} on ${RUNNER_LABEL} (${RUNNER_OS}/${RUNNER_ARCH})"
-          python main.py --tasks-file "$TASK_FILE" --concurrency 1 --no-transient-retry --dump-offers "shards/r2-backfill-${BSHARD}.json"
+          python main.py --tasks-file "$TASK_FILE" --concurrency 1 --delay-min 1.20 --delay-max 2.00 --no-transient-retry --dump-offers "shards/r2-backfill-${BSHARD}.json"
 
       - name: Upload Round-2 backfill artifact
         if: hashFiles('shards/*.json') != ''
@@ -363,7 +363,7 @@ jobs:
             exit 0
           fi
           echo "Executing Round-3 rescue shard ${BSHARD} on ${RUNNER_LABEL} (${RUNNER_OS}/${RUNNER_ARCH})"
-          python main.py --tasks-file "$TASK_FILE" --concurrency 1 --no-transient-retry --dump-offers "shards/r3-backfill-${BSHARD}.json"
+          python main.py --tasks-file "$TASK_FILE" --concurrency 1 --delay-min 1.20 --delay-max 2.00 --no-transient-retry --dump-offers "shards/r3-backfill-${BSHARD}.json"
 
       - name: Upload Round-3 rescue artifact
         if: hashFiles('shards/*.json') != ''

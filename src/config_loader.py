@@ -32,6 +32,7 @@ def parse_recipients(recipient: str | list[str]) -> list[str]:
 class RoutePair:
     origin: str
     dest: str
+    scan_combos: tuple[ScanCombo, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -178,9 +179,14 @@ class AppConfig:
 
 
 def _build_route_pairs(dest_raw: dict[str, Any], default_origins: list[str]) -> list[RoutePair]:
+    dest_code = str(dest_raw.get("code", "")).upper()
     if "route_pairs" in dest_raw and dest_raw["route_pairs"]:
         return [
-            RoutePair(origin=str(rp["origin"]).upper(), dest=str(rp["dest"]).upper())
+            RoutePair(
+                origin=str(rp["origin"]).upper(),
+                dest=str(rp["dest"]).upper(),
+                scan_combos=tuple(_parse_scan_combos(rp.get("scan_combos"), dest_code)),
+            )
             for rp in dest_raw["route_pairs"]
         ]
     origins = [str(o).upper() for o in dest_raw.get("origins", default_origins)]

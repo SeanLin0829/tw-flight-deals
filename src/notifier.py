@@ -481,7 +481,7 @@ _DUSK_TEST_EMAIL_TEMPLATE = _JINJA_ENV.from_string(
       <h2 style="margin:0;color:#E8B88A;font-size:18px;">Gmail 通知連線測試成功</h2>
     </div>
     <div style="padding:18px 24px;color:#1C1917;font-size:13.5px;line-height:1.6;">
-      <p style="margin:0 0 8px;">您的台北出發日韓泰越便宜機票監控工具已可正常透過 Gmail 寄出 Dusk 風格快報、每日日報與系統異常告警。</p>
+      <p style="margin:0 0 8px;">您的台北／台中出發日韓泰越便宜機票監控工具已可正常透過 Gmail 寄出 Dusk 風格快報、每日日報與系統異常告警。</p>
       {% if report_web_url %}
       <p style="margin:10px 0;"><a href="{{ report_web_url }}" style="color:#9A4D1C;font-weight:700;">測試開啟線上互動看板 →</a></p>
       {% endif %}
@@ -682,7 +682,7 @@ def send_deal_alert_email(
     ).strip()
 
     plain_lines = [
-        f"台北出發日韓泰越必搶機票精選 Top {len(featured)}（請假 ≤ {config.alerts.email_max_pto_days} 天）：",
+        f"台北／台中出發日韓泰越必搶機票精選 Top {len(featured)}（請假 ≤ {config.alerts.email_max_pto_days} 天）：",
         "",
     ]
     for d in featured:
@@ -825,7 +825,7 @@ def send_test_email(config: AppConfig) -> bool:
     if web_url == "#":
         web_url = ""
     subject = f"{config.alerts.email_subject_prefix} Gmail 通知連線測試成功"
-    plain_body = f"恭喜！台北飛日韓泰越便宜機票監控工具的 Gmail 通知功能已設定完成。\n測試時間：{now_str}"
+    plain_body = f"恭喜！台北／台中飛日韓泰越便宜機票監控工具的 Gmail 通知功能已設定完成。\n測試時間：{now_str}"
     html_body = _DUSK_TEST_EMAIL_TEMPLATE.render(sent_at=now_str, report_web_url=web_url)
     return _send_smtp(
         sender=config.email.sender,

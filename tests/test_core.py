@@ -493,7 +493,7 @@ def test_email_top_deals_pto_cap_daily_digest_and_report_features(tmp_path: Path
     assert "skyscanner.com.tw/transport/flights/" in digest_html
     assert "tw.trip.com/flights/showfarefirst" in digest_html
 
-    # 驗證 Dusk 互動報表關鍵元件與比價連結皆完整存在
+    # 驗證新版互動報表關鍵元件與比價連結皆完整存在
     html_path, _ = generate_reports(
         res,
         reports_dir=tmp_path / "reports",
@@ -502,25 +502,23 @@ def test_email_top_deals_pto_cap_daily_digest_and_report_features(tmp_path: Path
     )
     content = html_path.read_text(encoding="utf-8")
     assert "btn-baggage" in content
-    assert "btn-no-redeye" in content
+    assert "btn-redeye" in content
+    assert "btn-theme" in content
     assert "btn-starred-only" in content
-    assert "threshold-drawer" in content
-    assert "chip-inv" in content
+    assert "mini-table" in content
+    assert "view-inv" in content
     assert "btn-group-dates" in content
-    assert "hero-grid" in content
+    assert "accordion-rail" in content
     assert "私人歷史庫已累積" in content
     assert "skyscanner_url" in content
     assert "tripcom_url" in content
     assert "skyscanner.com.tw/transport/flights/" in content
     assert "tw.trip.com/flights/showfarefirst" in content
-    assert "gsap.min.js" in content
-    assert "ScrollTrigger.min.js" in content
-    assert "gsap.matchMedia()" in content
     assert "prefers-reduced-motion: reduce" in content
-    assert "scroll-progress" in content
-    assert "back-to-top" in content
+    assert "back-top" in content
     assert "flight-explorer" in content
-    assert "scrollToWellOnMobile" in content
+    assert "folio-rail" in content
+    assert "sheet-body" in content
 
     # 驗證多位收件人解析與 MIME 附件組裝（mixed + alternative + base64 HTML 報表附件）
     assert parse_recipients("a@example.com, b@example.com; c@example.com, a@example.com") == [
@@ -544,7 +542,7 @@ def test_email_top_deals_pto_cap_daily_digest_and_report_features(tmp_path: Path
     assert parts[0].get_content_type() == "multipart/alternative"
     assert parts[1].get_filename() == "tw_flight_deals_test.html"
     decoded = parts[1].get_payload(decode=True).decode("utf-8")
-    assert "台北飛日韓泰越特價機票" in decoded
+    assert "台北／台中飛日韓泰越特價機票" in decoded
 
 
 def test_th_vn_holidays_and_translation() -> None:
@@ -710,9 +708,10 @@ def test_report_includes_th_vn_country_payload_and_photos(tmp_path: Path) -> Non
         update_latest=False,
     )
     html = html_path.read_text(encoding="utf-8")
-    assert 'id="country-tabs"' in html
-    assert 'id="strip-prev"' in html
-    assert 'id="strip-next"' in html
+    assert 'id="country-strip"' in html
+    assert 'id="accordion-rail"' in html
+    assert 'id="folio-preview"' in html
+    assert 'id="folio-returns"' in html
 
     marker = '<script id="flight-data" type="application/json">'
     start = html.index(marker) + len(marker)

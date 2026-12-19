@@ -6,18 +6,26 @@ import json
 import logging
 import random
 import threading
+import time
+from collections import defaultdict, deque
 from concurrent.futures import ThreadPoolExecutor, as_completed
-from dataclasses import asdict, dataclass, field
+from dataclasses import asdict, dataclass, field, replace
 from datetime import date, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
-from src.analyzer import AnalysisResult, evaluate_offers
+from src.analyzer import AnalysisResult, EvaluatedOffer, evaluate_offers
 from src.calendar_utils import HolidayCalendar
 from src.clock import iso_taipei, now_taipei, parse_taipei_datetime, today_taipei
 from src.config_loader import AppConfig, DestinationConfig
 from src.database import FlightDatabase, NotifiedRecord
-from src.fetcher import FetchResult, FlightOffer, GoogleFlightsFetcher, PriceInsights
+from src.fetcher import (
+    FetchResult,
+    FlightOffer,
+    GoogleFlightsFetcher,
+    PriceInsights,
+    ReturnFlightOption,
+)
 from src.notifier import (
     send_daily_digest_email,
     send_deal_alert_email,
@@ -47,6 +55,8 @@ class ScanRunSummary:
     error_summary: str = ""
     pruned_snapshots: int = 0
     pruned_alerts: int = 0
+    queries_empty: int = 0
+    queries_skipped_empty: int = 0
 
     @property
     def duration_seconds(self) -> int:
@@ -55,6 +65,29 @@ class ScanRunSummary:
 
 ScanTask = tuple[str, str, str, str, str, date, date]
 _MIN_COVERAGE_FOR_LATEST_HTML = 0.80
+
+
+def _to_rmq_cache_entry(
+    task_key: str,
+    *,
+    max_stops: int | None,
+    exclude_redeye: bool,
+) -> tuple[str, str] | None:
+    if not task_key.startswith("RMQ|"):
+        return None
+    parts = task_key.split("|", 3)
+    if len(parts) != 4:
+        return None
+    origin, dest, dep_s, ret_s = parts
+    ck = FlightDatabase.build_empty_cache_key(
+        origin,
+        dest,
+        dep_s,
+        ret_s,
+        max_stops=max_stops,
+        exclude_redeye=exclude_redeye,
+    )
+    return ck, dep_s
 
 
 def _task_key(origin: str, dest: str, dep: date | str, ret: date | str) -> str:
@@ -110,12 +143,23 @@ def build_scan_tasks(
     ref_today = today or today_taipei()
     per_dest_lists: list[list[ScanTask]] = []
     for dest_cfg in destinations:
-        windows = calendar.generate_search_windows_for_destination(config, dest_cfg, today=ref_today)
+        default_windows = calendar.generate_search_windows_for_destination(config, dest_cfg, today=ref_today)
         if max_windows is not None and max_windows > 0:
-            windows = windows[:max_windows]
+            default_windows = default_windows[:max_windows]
         dest_tasks: list[ScanTask] = []
         for rp in dest_cfg.route_pairs:
-            for dep, ret in windows:
+            if rp.scan_combos:
+                rp_windows = calendar.generate_search_windows_for_destination(
+                    config,
+                    dest_cfg,
+                    today=ref_today,
+                    scan_combos_override=rp.scan_combos,
+                )
+                if max_windows is not None and max_windows > 0:
+                    rp_windows = rp_windows[:max_windows]
+            else:
+                rp_windows = default_windows
+            for dep, ret in rp_windows:
                 dest_tasks.append(
                     (rp.origin, rp.dest, dest_cfg.code, dest_cfg.name, dest_cfg.country, dep, ret)
                 )
@@ -155,6 +199,9 @@ class FetchBatchResult:
     offers: list[FlightOffer]
     succeeded_tasks: list[str] = field(default_factory=list)
     failed_tasks: list[dict[str, str]] = field(default_factory=list)
+    ok_tasks: list[str] = field(default_factory=list)
+    empty_tasks: list[str] = field(default_factory=list)
+    skipped_empty_count: int = 0
 
 
 def _serialize_offer(offer: FlightOffer) -> dict[str, Any]:
@@ -167,6 +214,28 @@ def _serialize_offer(offer: FlightOffer) -> dict[str, Any]:
 def _deserialize_offer(raw: dict[str, Any]) -> FlightOffer:
     ins_raw = raw.get("price_insights")
     insights = PriceInsights(**ins_raw) if isinstance(ins_raw, dict) else None
+    raw_segs = raw.get("outbound_segments") or ()
+    outbound_segments = tuple(
+        tuple(str(part) for part in seg)
+        for seg in raw_segs
+        if isinstance(seg, (list, tuple)) and len(seg) == 5
+    )
+    raw_rets = raw.get("return_options") or ()
+    return_options = tuple(
+        ReturnFlightOption(
+            id=str(r["id"]),
+            flight_no=str(r["flight_no"]),
+            airline_name=str(r.get("airline_name", "")),
+            depart_time=str(r["depart_time"]),
+            arrival_time=str(r["arrival_time"]),
+            next_day=bool(r.get("next_day", False)),
+            duration_minutes=int(r.get("duration_minutes") or 0),
+            price_delta=int(r.get("price_delta") or 0),
+            is_base=bool(r.get("is_base", False)),
+        )
+        for r in raw_rets
+        if isinstance(r, dict) and {"id", "flight_no", "depart_time", "arrival_time"} <= r.keys()
+    )
     return FlightOffer(
         origin=str(raw["origin"]),
         dest=str(raw["dest"]),
@@ -192,6 +261,8 @@ def _deserialize_offer(raw: dict[str, Any]) -> FlightOffer:
             float(raw["baggage_multiplier"]) if raw.get("baggage_multiplier") is not None else None
         ),
         price_insights=insights,
+        outbound_segments=outbound_segments,  # type: ignore[arg-type]
+        return_options=return_options,
     )
 
 
@@ -210,6 +281,9 @@ def dump_fetch_batch(batch: FetchBatchResult, output_path: Path) -> Path:
         "error_samples": list(batch.error_samples),
         "succeeded_tasks": list(batch.succeeded_tasks),
         "failed_tasks": list(batch.failed_tasks),
+        "ok_tasks": list(batch.ok_tasks),
+        "empty_tasks": list(batch.empty_tasks),
+        "skipped_empty_count": int(batch.skipped_empty_count),
         "offers": [_serialize_offer(o) for o in batch.offers],
     }
     output_path.write_text(json.dumps(payload, ensure_ascii=False, separators=(",", ":")), encoding="utf-8")
@@ -241,8 +315,18 @@ def _merge_offer_if_better(
         best_by_key[key] = offer
         return
     if offer.price == prev.price:
-        prev_score = (1 if prev.price_insights is not None else 0, 1 if prev.is_best else 0)
-        new_score = (1 if offer.price_insights is not None else 0, 1 if offer.is_best else 0)
+        prev_score = (
+            1 if prev.return_options else 0,
+            1 if prev.outbound_segments else 0,
+            1 if prev.price_insights is not None else 0,
+            1 if prev.is_best else 0,
+        )
+        new_score = (
+            1 if offer.return_options else 0,
+            1 if offer.outbound_segments else 0,
+            1 if offer.price_insights is not None else 0,
+            1 if offer.is_best else 0,
+        )
         if new_score > prev_score:
             best_by_key[key] = offer
 
@@ -274,6 +358,9 @@ def load_and_merge_shards(shard_paths: list[Path]) -> FetchBatchResult:
     error_samples: list[str] = []
     best_offers_by_key: dict[tuple[str, str, date, date, str, str], FlightOffer] = {}
     succeeded_set: set[str] = set()
+    ok_set: set[str] = set()
+    empty_set: set[str] = set()
+    skipped_empty_count = 0
     failed_map: dict[str, dict[str, str]] = {}
     has_task_tracking = False
 
@@ -288,6 +375,7 @@ def load_and_merge_shards(shard_paths: list[Path]) -> FetchBatchResult:
         legacy_failed += int(raw.get("queries_failed", 0))
         blocked += int(raw.get("blocked_count", 0))
         circuit_tripped = circuit_tripped or bool(raw.get("circuit_tripped", False))
+        skipped_empty_count += int(raw.get("skipped_empty_count", 0))
         for sample in raw.get("error_samples", []):
             if sample and len(error_samples) < 10:
                 error_samples.append(str(sample))
@@ -299,6 +387,10 @@ def load_and_merge_shards(shard_paths: list[Path]) -> FetchBatchResult:
                 has_task_tracking = True
             for tk in raw_succ or []:
                 succeeded_set.add(str(tk))
+            for tk in raw.get("ok_tasks") or []:
+                ok_set.add(str(tk))
+            for tk in raw.get("empty_tasks") or []:
+                empty_set.add(str(tk))
             for fitem in raw_fail or []:
                 if isinstance(fitem, dict) and "origin" in fitem and "dest" in fitem:
                     tk = _task_key(fitem["origin"], fitem["dest"], fitem["depart_date"], fitem["return_date"])
@@ -309,6 +401,7 @@ def load_and_merge_shards(shard_paths: list[Path]) -> FetchBatchResult:
 
     # Task-Key 歸約：只要任一輪（首輪或補抓輪）成功，即從殘餘失敗清單中移除
     unresolved_failed = {tk: fitem for tk, fitem in failed_map.items() if tk not in succeeded_set}
+    empty_set -= ok_set
 
     if has_task_tracking:
         unique_total = len(succeeded_set | set(unresolved_failed.keys()))
@@ -333,6 +426,9 @@ def load_and_merge_shards(shard_paths: list[Path]) -> FetchBatchResult:
         offers=list(best_offers_by_key.values()),
         succeeded_tasks=sorted(succeeded_set),
         failed_tasks=list(unresolved_failed.values()),
+        ok_tasks=sorted(ok_set),
+        empty_tasks=sorted(empty_set),
+        skipped_empty_count=skipped_empty_count,
     )
 
 
@@ -402,9 +498,11 @@ def run_fetch_only(
     shard_total: int = 1,
     retry_transient_data: bool = True,
     dump_path: Path | None = None,
+    skip_empty_cache_keys: set[str] | None = None,
 ) -> FetchBatchResult:
     """只執行抓取階段（不寫入 SQLite、不寄信、不產報表），支援多片輪詢、指定補抓清單與輸出分片 JSON。"""
     ref_today = today or today_taipei()
+    skipped_empty_count = 0
     if explicit_tasks is not None:
         tasks = list(explicit_tasks)
         if shuffle_tasks and len(tasks) > 1:
@@ -426,17 +524,36 @@ def run_fetch_only(
             shard_index=shard_index,
             shard_total=shard_total,
         )
+        if skip_empty_cache_keys:
+            filtered_tasks: list[ScanTask] = []
+            for t in tasks:
+                if t[0].upper() == "RMQ":
+                    ck = FlightDatabase.build_empty_cache_key(
+                        t[0],
+                        t[1],
+                        t[5],
+                        t[6],
+                        max_stops=config.general.max_stops,
+                        exclude_redeye=config.general.exclude_redeye,
+                    )
+                    if ck in skip_empty_cache_keys:
+                        skipped_empty_count += 1
+                        continue
+                filtered_tasks.append(t)
+            tasks = filtered_tasks
         city_cnt = len(destinations)
 
     total_queries = len(tasks)
     shard_tag = f"（分片 {shard_index + 1}/{shard_total}）" if shard_total > 1 else ""
+    skip_tag = f"，已依快取略過 {skipped_empty_count} 筆 RMQ 確認空查" if skipped_empty_count > 0 else ""
     logger.info(
-        "開始掃描日韓泰越機票%s：%d 個城市，共計 %d 次查詢（請假 ≤ %d 天，排除紅眼：%s）...",
+        "開始掃描日韓泰越機票%s：%d 個城市，共計 %d 次查詢（請假 ≤ %d 天，排除紅眼：%s%s）...",
         shard_tag,
         city_cnt,
         total_queries,
         config.general.max_pto_days,
         "是" if config.general.exclude_redeye else "否",
+        skip_tag,
     )
 
     started_at = now_taipei()
@@ -447,6 +564,8 @@ def run_fetch_only(
 
     best_offers_by_key: dict[tuple[str, str, date, date, str, str], FlightOffer] = {}
     succeeded_tasks: list[str] = []
+    ok_tasks: list[str] = []
+    empty_tasks: list[str] = []
     failed_tasks: list[dict[str, str]] = []
     done = 0
     failed = 0
@@ -488,6 +607,10 @@ def run_fetch_only(
                             error_samples.append(f"{origin}->{dest} {dep}: {res.error_message}")
                     else:
                         succeeded_tasks.append(tkey)
+                        if res.status == "ok":
+                            ok_tasks.append(tkey)
+                        elif res.status == "empty":
+                            empty_tasks.append(tkey)
                     for o in res.offers:
                         _merge_offer_if_better(best_offers_by_key, o)
                     if done % 25 == 0 or done == total_queries or done <= 3:
@@ -527,6 +650,9 @@ def run_fetch_only(
         offers=all_offers,
         succeeded_tasks=succeeded_tasks,
         failed_tasks=failed_tasks,
+        ok_tasks=ok_tasks,
+        empty_tasks=empty_tasks,
+        skipped_empty_count=skipped_empty_count,
     )
     if dump_path is not None:
         dump_fetch_batch(batch, dump_path)
@@ -541,6 +667,162 @@ def run_fetch_only(
     return batch
 
 
+def _return_fetch_key(offer: FlightOffer) -> tuple[str, str, date, date, tuple[tuple[str, str, str, str, str], ...]]:
+    return (
+        offer.origin,
+        offer.dest,
+        offer.depart_date,
+        offer.return_date,
+        offer.outbound_segments,
+    )
+
+
+def enrich_analysis_return_options(
+    analysis: AnalysisResult,
+    config: AppConfig,
+    *,
+    fetcher: GoogleFlightsFetcher | None = None,
+    max_fetches: int = 80,
+    max_options_per_offer: int = 6,
+    max_elapsed_seconds: float = 180.0,
+) -> AnalysisResult:
+    """為精選達標特價自動補抓 Google Flights 第二步真實回程航班選項（對齊首屏主列、城市均衡、限額且軟降級）。"""
+    all_deal_offers = [ev for ev in analysis.all_deals if ev.is_deal]
+    candidates = [
+        ev
+        for ev in all_deal_offers
+        if ev.offer.outbound_segments and not ev.offer.return_options
+    ]
+    if not candidates or max_fetches <= 0:
+        return analysis
+
+    # 與前端分組規則對齊：先按 (origin, dest, airline_name) 找出每個首屏主列代表
+    def _lead_sort_key(ev: EvaluatedOffer) -> tuple[int, int, date]:
+        return (ev.effective_price, ev.calendar_info.pto_days, ev.offer.depart_date)
+
+    grouped_deals: dict[tuple[str, str, str], list[EvaluatedOffer]] = defaultdict(list)
+    for ev in all_deal_offers:
+        o = ev.offer
+        grouped_deals[(o.origin, o.dest, o.airline_name)].append(ev)
+
+    lead_items: list[EvaluatedOffer] = []
+    secondary_items: list[EvaluatedOffer] = []
+    for items in grouped_deals.values():
+        items.sort(key=_lead_sort_key)
+        lead = items[0]
+        if lead.offer.outbound_segments and not lead.offer.return_options:
+            lead_items.append(lead)
+        for ch in items[1:]:
+            if ch.offer.outbound_segments and not ch.offer.return_options:
+                secondary_items.append(ch)
+
+    by_city: dict[str, list[EvaluatedOffer]] = defaultdict(list)
+    for ev in lead_items:
+        by_city[ev.offer.dest_city_code].append(ev)
+
+    sorted_cities = sorted(
+        by_city.values(),
+        key=lambda items: min(_lead_sort_key(x) for x in items),
+    )
+    city_queues: list[deque[EvaluatedOffer]] = []
+    for items in sorted_cities:
+        items.sort(key=_lead_sort_key)
+        city_queues.append(deque(items[:3]))
+
+    selected: list[tuple[tuple[Any, ...], FlightOffer]] = []
+    seen_global: set[tuple[Any, ...]] = set()
+
+    def _enqueue(ev: EvaluatedOffer) -> bool:
+        if len(selected) >= max_fetches:
+            return False
+        fk = _return_fetch_key(ev.offer)
+        if fk in seen_global:
+            return False
+        seen_global.add(fk)
+        selected.append((fk, ev.offer))
+        return True
+
+    # 第一階段：城市均衡輪詢（每城先納前 3 組最便宜首屏主列）
+    while len(selected) < max_fetches and city_queues:
+        next_queues: list[deque[EvaluatedOffer]] = []
+        for q in city_queues:
+            if len(selected) >= max_fetches:
+                break
+            if q:
+                _enqueue(q.popleft())
+            if q:
+                next_queues.append(q)
+        city_queues = next_queues
+
+    # 第二階段：全站剩餘首屏群組主列按價格由低至高補齊，剩餘額度再補同組其他日期
+    for ev in sorted(lead_items, key=_lead_sort_key):
+        if len(selected) >= max_fetches:
+            break
+        _enqueue(ev)
+    for ev in sorted(secondary_items, key=_lead_sort_key):
+        if len(selected) >= max_fetches:
+            break
+        _enqueue(ev)
+
+    if not selected or max_elapsed_seconds <= 0 or (fetcher is not None and fetcher.circuit_breaker.is_open):
+        return analysis
+
+    active_fetcher = fetcher or GoogleFlightsFetcher(config, retry_transient_data=False)
+    workers = min(2, max(1, config.scanner.concurrency))
+    started = time.monotonic()
+    results_by_key: dict[tuple[Any, ...], tuple[ReturnFlightOption, ...]] = {}
+    attempted = 0
+
+    with ThreadPoolExecutor(max_workers=workers) as executor:
+        for start_idx in range(0, len(selected), workers):
+            if active_fetcher.circuit_breaker.is_open or (time.monotonic() - started) >= max_elapsed_seconds:
+                break
+            chunk = selected[start_idx : start_idx + workers]
+            fut_map = {
+                executor.submit(
+                    active_fetcher.fetch_return_options,
+                    offer,
+                    max_options=max_options_per_offer,
+                ): fk
+                for fk, offer in chunk
+            }
+            for fut in as_completed(fut_map):
+                attempted += 1
+                fk = fut_map[fut]
+                try:
+                    opts = fut.result()
+                except Exception as exc:  # noqa: BLE001
+                    logger.warning("回程選項補抓非預期例外，將自動回退同日期比價：%s", exc)
+                    opts = ()
+                if opts:
+                    results_by_key[fk] = opts
+
+    logger.info(
+        "達標特價回程航班補抓完成：成功 %d / 嘗試 %d 組（候選共 %d 筆，額度上限 %d）",
+        len(results_by_key),
+        attempted,
+        len(candidates),
+        max_fetches,
+    )
+    if not results_by_key:
+        return analysis
+
+    def _apply(evs: list[EvaluatedOffer]) -> list[EvaluatedOffer]:
+        updated: list[EvaluatedOffer] = []
+        for ev in evs:
+            opts = results_by_key.get(_return_fetch_key(ev.offer))
+            updated.append(replace(ev, offer=replace(ev.offer, return_options=opts)) if opts else ev)
+        return updated
+
+    return replace(
+        analysis,
+        evaluated_offers=_apply(analysis.evaluated_offers),
+        all_deals=_apply(analysis.all_deals),
+        deals_to_notify=_apply(analysis.deals_to_notify),
+        by_airline={k: _apply(v) for k, v in analysis.by_airline.items()} if analysis.by_airline else {},
+    )
+
+
 def finalize_scan_pipeline(
     config: AppConfig,
     batch: FetchBatchResult,
@@ -549,6 +831,8 @@ def finalize_scan_pipeline(
     dry_run: bool = False,
     today: date | None = None,
     db: FlightDatabase | None = None,
+    fetcher: GoogleFlightsFetcher | None = None,
+    enrich_returns: bool = True,
 ) -> ScanRunSummary:
     """接續抓取批次，執行健康度守衛、統一評級、寫入 SQLite、產報表與寄信。"""
     ref_today = today or today_taipei()
@@ -626,6 +910,8 @@ def finalize_scan_pipeline(
             emails_sent=emails_sent,
             email_mode=email_mode,
             error_summary=err_summary,
+            queries_empty=len(batch.empty_tasks),
+            queries_skipped_empty=batch.skipped_empty_count,
         )
 
     analysis = evaluate_offers(
@@ -642,7 +928,12 @@ def finalize_scan_pipeline(
     long_weekends = calendar.find_tw_long_weekends(win_start, win_end)
 
     coverage_rate = (1.0 - failure_rate) if total_queries > 0 else 1.0
-    update_latest_report = (total_queries == 0) or (coverage_rate >= _MIN_COVERAGE_FOR_LATEST_HTML)
+    update_latest_report = (
+        (total_queries == 0 and batch.skipped_empty_count == 0)
+        or (total_queries > 0 and coverage_rate >= _MIN_COVERAGE_FOR_LATEST_HTML)
+    )
+    if enrich_returns and (not dry_run) and update_latest_report and (not circuit_tripped):
+        analysis = enrich_analysis_return_options(analysis, config, fetcher=fetcher)
     if not update_latest_report:
         logger.warning(
             "真實查詢覆蓋率僅 %.1f%%（低於 %.0f%% 門檻），僅保存歷史快照並保留既有 latest.html 不覆蓋線上看板。",
@@ -722,6 +1013,46 @@ def finalize_scan_pipeline(
     err_note = "; ".join(part for part in [email_error, "; ".join(error_samples[:2])] if part)
 
     if not dry_run:
+        baseline_ok = sum(1 for k in batch.ok_tasks if k.startswith(("TPE|", "TSA|")))
+        baseline_empty = sum(1 for k in batch.empty_tasks if k.startswith(("TPE|", "TSA|")))
+        baseline_total = baseline_ok + baseline_empty
+        baseline_ok_ratio = (baseline_ok / baseline_total) if baseline_total > 0 else 1.0
+        sentinel_ok = (
+            len(all_offers) > 0
+            and not circuit_tripped
+            and failure_rate < 0.05
+            and (baseline_total == 0 or baseline_ok_ratio >= 0.85)
+        )
+        if sentinel_ok:
+            rmq_ok_keys: list[str] = []
+            for k in batch.ok_tasks:
+                entry = _to_rmq_cache_entry(
+                    k,
+                    max_stops=config.general.max_stops,
+                    exclude_redeye=config.general.exclude_redeye,
+                )
+                if entry is not None:
+                    rmq_ok_keys.append(entry[0])
+            rmq_empty_items: list[tuple[str, str]] = []
+            for k in batch.empty_tasks:
+                entry = _to_rmq_cache_entry(
+                    k,
+                    max_stops=config.general.max_stops,
+                    exclude_redeye=config.general.exclude_redeye,
+                )
+                if entry is not None:
+                    rmq_empty_items.append(entry)
+            if rmq_ok_keys or rmq_empty_items:
+                database.update_empty_task_cache(rmq_ok_keys, rmq_empty_items, today=ref_today)
+        elif any(k.startswith("RMQ|") for k in batch.ok_tasks) or any(
+            k.startswith("RMQ|") for k in batch.empty_tasks
+        ):
+            logger.warning(
+                "未通過防毒化健康哨兵（失敗率 %.1f%%，TPE/TSA 有班率 %.1f%%），本次跳過更新 RMQ 空查快取。",
+                failure_rate * 100.0,
+                baseline_ok_ratio * 100.0,
+            )
+
         database.record_scan_run(
             started_at=started_at,
             finished_at=finished_at,
@@ -757,6 +1088,8 @@ def finalize_scan_pipeline(
         error_summary=err_note,
         pruned_snapshots=pruned_snaps,
         pruned_alerts=pruned_alerts,
+        queries_empty=len(batch.empty_tasks),
+        queries_skipped_empty=batch.skipped_empty_count,
     )
 
 
@@ -773,21 +1106,26 @@ def run_scan_pipeline(
     shuffle_tasks: bool = True,
 ) -> ScanRunSummary:
     """執行完整掃描管線並回傳結構化執行摘要（可獨立進行端對端整合測試）。"""
+    ref_today = today or today_taipei()
+    database = db or FlightDatabase(config.paths.database)
+    skip_keys = database.get_skippable_empty_tasks(today=ref_today)
     batch = run_fetch_only(
         config,
         selected_destinations=selected_destinations,
         max_windows=max_windows,
-        today=today,
+        today=ref_today,
         fetcher=fetcher,
         shuffle_tasks=shuffle_tasks,
+        skip_empty_cache_keys=skip_keys,
     )
     return finalize_scan_pipeline(
         config,
         batch,
         no_email=no_email,
         dry_run=dry_run,
-        today=today,
-        db=db,
+        today=ref_today,
+        db=database,
+        fetcher=fetcher,
     )
 
 
@@ -799,6 +1137,8 @@ def run_merge_pipeline(
     dry_run: bool = False,
     today: date | None = None,
     db: FlightDatabase | None = None,
+    fetcher: GoogleFlightsFetcher | None = None,
+    enrich_returns: bool = True,
 ) -> ScanRunSummary:
     """合併多個平行分片 JSON 檔，統一執行評級、寫入 SQLite、產報表與寄信。"""
     logger.info("合併 %d 個平行分片結果：%s", len(shard_paths), ", ".join(str(p) for p in shard_paths))
@@ -810,4 +1150,6 @@ def run_merge_pipeline(
         dry_run=dry_run,
         today=today,
         db=db,
+        fetcher=fetcher,
+        enrich_returns=enrich_returns,
     )

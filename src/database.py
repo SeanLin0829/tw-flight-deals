@@ -6,6 +6,7 @@ import bisect
 import logging
 import math
 import sqlite3
+import zlib
 from collections import defaultdict
 from contextlib import contextmanager
 from dataclasses import dataclass
@@ -318,6 +319,14 @@ class FlightDatabase:
                     duration_seconds INTEGER DEFAULT 0,
                     status TEXT DEFAULT 'ok',
                     error_summary TEXT DEFAULT ''
+                );
+
+                CREATE TABLE IF NOT EXISTS empty_task_cache (
+                    task_key TEXT PRIMARY KEY,
+                    depart_date TEXT NOT NULL,
+                    consecutive_empty INTEGER NOT NULL,
+                    last_empty_date TEXT NOT NULL,
+                    next_probe_date TEXT NOT NULL
                 );
                 """
             )
@@ -826,6 +835,10 @@ class FlightDatabase:
                 "DELETE FROM alert_history WHERE depart_date < ?",
                 (today_iso,),
             )
+            conn.execute(
+                "DELETE FROM empty_task_cache WHERE depart_date < ?",
+                (today_iso,),
+            )
             pruned_snaps = int(cur1.rowcount or 0)
             pruned_alerts = int(cur2.rowcount or 0)
 
@@ -882,3 +895,114 @@ class FlightDatabase:
                     error_summary[:500],
                 ),
             )
+
+    @staticmethod
+    def build_empty_cache_key(
+        origin: str,
+        dest: str,
+        depart_date: date | str,
+        return_date: date | str,
+        *,
+        max_stops: int | None,
+        exclude_redeye: bool,
+    ) -> str:
+        """建立含篩選條件指紋的空查快取鍵值（變更直飛或紅眼設定後自動失效）。"""
+        dep_s = depart_date.isoformat() if isinstance(depart_date, date) else str(depart_date)
+        ret_s = return_date.isoformat() if isinstance(return_date, date) else str(return_date)
+        stops_tag = "any" if max_stops is None else str(max_stops)
+        redeye_tag = "1" if exclude_redeye else "0"
+        return f"{origin.upper()}|{dest.upper()}|{dep_s}|{ret_s}|s{stops_tag}|re{redeye_tag}"
+
+    def get_skippable_empty_tasks(
+        self,
+        *,
+        today: date | None = None,
+        min_consecutive: int = 2,
+    ) -> set[str]:
+        """取得已達連續空查門檻且尚未到下次重探日的快取鍵集合。"""
+        ref_today = today or today_taipei()
+        today_iso = ref_today.isoformat()
+        with self._session() as conn:
+            rows = conn.execute(
+                """
+                SELECT task_key
+                FROM empty_task_cache
+                WHERE consecutive_empty >= ? AND next_probe_date > ?
+                """,
+                (max(1, int(min_consecutive)), today_iso),
+            ).fetchall()
+        return {str(row["task_key"]) for row in rows}
+
+    def update_empty_task_cache(
+        self,
+        ok_keys: Iterable[str],
+        empty_items: Iterable[tuple[str, str]],
+        *,
+        today: date | None = None,
+        ttl_days: int = 7,
+        min_consecutive: int = 2,
+    ) -> None:
+        """單一交易更新空查快取：有班立即清除恢復日掃；連續空查以 CRC32 交錯 7 天重探。"""
+        ref_today = today or today_taipei()
+        today_iso = ref_today.isoformat()
+        ttl = max(1, int(ttl_days))
+        min_cnt = max(1, int(min_consecutive))
+
+        uniq_ok = list(dict.fromkeys(str(k) for k in ok_keys if k))
+        ok_set = set(uniq_ok)
+        uniq_empty: dict[str, str] = {}
+        for key, dep in empty_items:
+            if key and str(key) not in ok_set:
+                uniq_empty[str(key)] = dep.isoformat() if isinstance(dep, date) else str(dep)
+
+        if not uniq_ok and not uniq_empty:
+            return
+
+        batch_size = 400
+        with self._session() as conn:
+            for i in range(0, len(uniq_ok), batch_size):
+                chunk = uniq_ok[i : i + batch_size]
+                placeholders = ",".join("?" for _ in chunk)
+                conn.execute(
+                    f"DELETE FROM empty_task_cache WHERE task_key IN ({placeholders})",
+                    tuple(chunk),
+                )
+
+            if uniq_empty:
+                empty_keys = list(uniq_empty.keys())
+                prev_counts: dict[str, int] = {}
+                for i in range(0, len(empty_keys), batch_size):
+                    chunk = empty_keys[i : i + batch_size]
+                    placeholders = ",".join("?" for _ in chunk)
+                    rows = conn.execute(
+                        f"SELECT task_key, consecutive_empty FROM empty_task_cache WHERE task_key IN ({placeholders})",
+                        tuple(chunk),
+                    ).fetchall()
+                    for row in rows:
+                        prev_counts[str(row["task_key"])] = int(row["consecutive_empty"])
+
+                upsert_rows: list[tuple[str, str, int, str, str]] = []
+                for key, dep_iso in uniq_empty.items():
+                    new_cnt = prev_counts.get(key, 0) + 1
+                    if new_cnt < min_cnt:
+                        next_probe = ref_today + timedelta(days=1)
+                    elif new_cnt == min_cnt:
+                        offset = 1 + (zlib.crc32(key.encode("utf-8")) % ttl)
+                        next_probe = ref_today + timedelta(days=offset)
+                    else:
+                        next_probe = ref_today + timedelta(days=ttl)
+                    upsert_rows.append((key, dep_iso, new_cnt, today_iso, next_probe.isoformat()))
+
+                conn.executemany(
+                    """
+                    INSERT INTO empty_task_cache (
+                        task_key, depart_date, consecutive_empty, last_empty_date, next_probe_date
+                    ) VALUES (?, ?, ?, ?, ?)
+                    ON CONFLICT(task_key) DO UPDATE SET
+                        depart_date = excluded.depart_date,
+                        consecutive_empty = excluded.consecutive_empty,
+                        last_empty_date = excluded.last_empty_date,
+                        next_probe_date = excluded.next_probe_date
+                    """,
+                    upsert_rows,
+                )

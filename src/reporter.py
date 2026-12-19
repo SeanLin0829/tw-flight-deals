@@ -1,4 +1,4 @@
-"""產出 Hallmark Dusk 暮色攝影沉浸風格互動式 HTML 報表（滿版黃昏攝影、煙燻玻璃神票面板、單排橫滑城市攝影卡與國家快篩、骨白高可讀航班清單）與 Excel 相容 CSV。"""
+"""產出雙主題（範本 A 曜石溫炭單層毛玻璃／淺色和紙）互動式 HTML 報表（10 城攝影條、滑展式篩選抽屜、雙欄活頁預覽與手機 Bottom Sheet）與 Excel 相容 CSV。"""
 
 from __future__ import annotations
 
@@ -16,7 +16,7 @@ from jinja2 import Environment, select_autoescape
 
 from src.analyzer import AnalysisResult
 from src.calendar_utils import LongWeekend
-from src.clock import iso_taipei, now_taipei, parse_time_hour
+from src.clock import is_redeye_departure, iso_taipei, now_taipei, parse_time_hour
 from src.config_loader import AppConfig
 
 _JINJA_ENV = Environment(autoescape=select_autoescape(default=True, default_for_string=True))
@@ -109,7 +109,7 @@ def _extract_google_tfs_or_url(url: str) -> str:
     if safe == "#":
         return "#"
     parsed = urlparse(safe)
-    if parsed.netloc == "www.google.com" and parsed.path == "/travel/flights":
+    if parsed.netloc == "www.google.com" and parsed.path in ("/travel/flights", "/travel/flights/search"):
         qs = parse_qs(parsed.query)
         tfs = qs.get("tfs", [None])[0]
         if tfs:
@@ -159,115 +159,198 @@ _HTML_TEMPLATE = _JINJA_ENV.from_string(
 <html lang="zh-Hant">
 <head>
   <meta charset="UTF-8" />
-  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
   <meta name="referrer" content="no-referrer" />
-  <meta name="description" content="台北松山與桃園直飛日韓泰越未來六個月特價機票看板，自動整合含行李實付價、連假請假天數與傳航倒贏廉航偵測。" />
-  <title>台北飛日韓泰越特價機票</title>
+  <meta name="description" content="台北桃園與台中直飛日韓泰越未來六個月特價機票看板，自動整合含行李實付價、連假請假天數與傳航比廉航便宜偵測。" />
+  <title>台北／台中飛日韓泰越特價機票</title>
+  <script>(function(){document.documentElement.classList.add("js");var t="dark";try{t=localStorage.getItem("tw_flight_theme_v2")==="light"?"light":"dark";}catch(_){}document.documentElement.dataset.theme=t;})();</script>
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
-  <link rel="preconnect" href="https://cdn.jsdelivr.net" crossorigin />
-  <link href="https://fonts.googleapis.com/css2?family=Noto+Sans+TC:wght@400;500;600;700&family=Wix+Madefor+Display:wght@500;600;700&display=swap" rel="stylesheet" />
-  <script src="https://cdn.jsdelivr.net/npm/gsap@3.12.7/dist/gsap.min.js" defer></script>
-  <script src="https://cdn.jsdelivr.net/npm/gsap@3.12.7/dist/ScrollTrigger.min.js" defer></script>
+  <link href="https://fonts.googleapis.com/css2?family=Cormorant+Garamond:wght@700&family=Hanken+Grotesk:wght@500;600;700&family=Noto+Sans+TC:wght@400;500;600;700&family=Noto+Serif+TC:wght@700&display=swap" rel="stylesheet" media="print" onload="this.media='all'" />
+  <noscript><link href="https://fonts.googleapis.com/css2?family=Cormorant+Garamond:wght@700&family=Hanken+Grotesk:wght@500;600;700&family=Noto+Sans+TC:wght@400;500;600;700&family=Noto+Serif+TC:wght@700&display=swap" rel="stylesheet" /></noscript>
   <style>
-/* Hallmark · shape: app screen · genre: modern-minimal · theme: Dusk (by request) · redesign: full
- * nav: embedded hero controls over golden-hour street photograph · signature: smoked-glass top-3 fare panel and single-row horizontal city photo strip with country tabs above bone-well ledger · states: full, empty, filtered · dusk: shore/periwinkle-apricot/glass
- * axes: dark/grotesk-sans/cool · posture: committed · contrast: pass · v2.0.0 */
-/* Hallmark · pre-emit critique: P5 H5 E5 S5 R5 V5 · weakest: E, tuned smoked-glass scrim and bone-well contrast so dense flight figures remain effortless to scan */
+/* Hallmark · shape: dual-theme editorial travel almanac · genre: atmospheric-editorial · theme: Warm Obsidian & Smoked Brass + Light Washi (Template A) · redesign: full
+ * nav: integrated translucent masthead · signature: always-priced city photo accordion, single-layer smoked-glass backdrop, interactive dual-theme & mobile bottom-sheet folio · states: full, empty, filtered · palette: warm obsidian / satin glass / smoked brass / celadon / terracotta + warm washi light · v2.1.0 */
 
 :root {
   color-scheme: dark;
-  --space-2xs: 4px; --space-xs: 8px; --space-sm: 12px; --space-md: 16px;
-  --space-lg: 24px; --space-xl: 36px; --space-2xl: 48px;
-  --text-xs: 0.75rem; --text-sm: 0.875rem; --text-md: 0.95rem;
-  --text-lg: 1.15rem; --text-xl: 1.44rem; --text-2xl: 1.9rem; --text-3xl: 2.35rem;
-  --dur-micro: 140ms; --dur-short: 240ms;
-  --container: 1360px; --gutter: 28px;
-  --z-base: 1; --z-content: 2; --z-tooltip: 600;
+  /* 範本 A：曜石溫炭 × 燻金青瓷 ＋ 單層輕毛玻璃 ＋ 靜態低彩深底 */
+  --color-paper: oklch(12.5% 0.005 260);
+  --color-paper-2: oklch(16.5% 0.005 260);
+  --color-card: oklch(20.5% 0.006 260);
+  --glass-surface: oklch(16.5% 0.005 260 / 0.84);
+  --glass-surface-strong: oklch(22% 0.006 260 / 0.90);
+  --glass-surface-soft: oklch(14% 0.005 260 / 0.66);
+  --panel-surface: linear-gradient(180deg, oklch(19.2% 0.006 260 / 0.91) 0%, oklch(16.0% 0.005 260 / 0.94) 100%);
+  --glass-border: oklch(100% 0 0 / 0.12);
+  --glass-border-strong: oklch(100% 0 0 / 0.21);
+  --glass-highlight: inset 0 1px 0 oklch(100% 0 0 / 0.11);
+  --glass-dark-chip: oklch(9% 0.005 260 / 0.72);
+  --panel-blur: blur(10px) saturate(1.12);
+  --float-blur: blur(16px) saturate(1.15);
+  --color-active-surface: oklch(25.5% 0.024 74 / 0.92);
+  --ambient-veil: radial-gradient(ellipse at 50% 22%, oklch(10% 0.005 260 / 0.78) 0%, oklch(8% 0.005 260 / 0.89) 100%);
+  --ambient-filter: blur(7px) saturate(0.82) brightness(0.56);
+  --photo-ink: oklch(96% 0.004 80);
+  --photo-ink-2: oklch(86% 0.006 80);
+  --photo-price: oklch(86% 0.104 76);
+  --sheet-veil: oklch(9% 0.006 260 / 0.70);
 
-  --color-paper: oklch(17.5% 0.014 268);
-  --color-paper-2: oklch(21.5% 0.016 268);
-  --color-paper-3: oklch(25.5% 0.017 268);
-  --color-ink: oklch(96% 0.006 75);
-  --color-ink-2: oklch(84% 0.010 262);
-  --color-muted: oklch(71% 0.015 262);
-  --color-rule: oklch(31% 0.016 266);
+  --color-ink: oklch(95% 0.005 80);
+  --color-ink-2: oklch(82% 0.006 80);
+  --color-muted: oklch(71% 0.006 80);
+  --color-rule: oklch(100% 0 0 / 0.10);
+  --color-rule-strong: oklch(100% 0 0 / 0.18);
 
-  --color-accent: oklch(78% 0.10 274);
-  --color-accent-hi: oklch(85% 0.085 274);
-  --color-accent-ink: oklch(18% 0.032 274);
-  --color-accent-2: oklch(83% 0.10 62);
-  --color-focus: oklch(82% 0.10 62);
+  --color-accent: oklch(77% 0.118 74);
+  --color-accent-hi: oklch(83% 0.112 74);
+  --color-accent-soft: oklch(77% 0.118 74 / 0.16);
+  --color-accent-bd: oklch(77% 0.118 74 / 0.50);
+  --color-accent-text: oklch(86% 0.104 76);
+  --color-accent-ink: oklch(15% 0.020 68);
+  --color-shimmer: oklch(77% 0.118 74 / 0.22);
 
-  --color-well: oklch(96.5% 0.007 75);
-  --color-well-hover: oklch(93.8% 0.009 75);
-  --color-well-card: oklch(99% 0.004 75);
-  --color-well-ink: oklch(20% 0.016 268);
-  --color-well-ink-2: oklch(34% 0.015 266);
-  --color-well-muted: oklch(46% 0.015 265);
-  --color-well-rule: oklch(87% 0.010 75);
-  --color-well-link: oklch(42% 0.13 274);
-  --color-well-link-hover: oklch(35% 0.14 274);
-  --color-well-btn-hover: oklch(93% 0.032 274);
-  --color-well-btn-bd: oklch(75% 0.06 274);
-  --color-well-good-bg: oklch(92.5% 0.036 168);
-  --color-well-good-bd: oklch(79% 0.068 168);
-  --color-well-good-ink: oklch(34% 0.088 172);
-  --color-well-warn-bg: oklch(93% 0.048 70);
-  --color-well-warn-bd: oklch(74% 0.11 65);
-  --color-well-warn-ink: oklch(40% 0.11 55);
-  --color-well-hol: oklch(83% 0.10 62 / 0.25);
-  --color-well-star: oklch(64% 0.155 62);
-  --color-well-star-stroke: oklch(36% 0.09 55);
-  --color-well-star-row: oklch(83% 0.10 62 / 0.12);
-  --color-well-child: oklch(93.6% 0.008 75 / 0.62);
+  --color-celadon: oklch(76% 0.098 164);
+  --color-celadon-soft: oklch(76% 0.098 164 / 0.15);
+  --color-celadon-bd: oklch(76% 0.098 164 / 0.44);
 
-  --glass: oklch(17% 0.018 268 / 0.72);
-  --glass-row: oklch(100% 0 0 / 0.06);
-  --glass-border: oklch(100% 0 0 / 0.14);
-  --glass-border-soft: oklch(100% 0 0 / 0.08);
-  --glass-btn-bg: oklch(17% 0.018 268 / 0.56);
-  --glass-btn-border: oklch(100% 0 0 / 0.28);
-  --hero-scrim-top: oklch(14% 0.016 268 / 0.52);
-  --hero-scrim-mid: oklch(17.5% 0.014 268 / 0.84);
-  --card-scrim-end: oklch(10% 0.016 268 / 0.94);
-  --shadow-glass: 0 32px 64px -28px oklch(6% 0.02 268 / 0.85);
-  --shadow-elev: 0 10px 24px -10px oklch(4% 0.015 268 / 0.72);
-  --shadow-elev-hi: 0 14px 28px -10px oklch(4% 0.015 268 / 0.84);
+  --color-slate-soft: oklch(100% 0 0 / 0.07);
+  --color-slate-bd: oklch(100% 0 0 / 0.22);
+  --color-slate-text: oklch(86% 0.006 80);
 
-  --radius-card: 18px;
-  --radius-inner: 12px;
+  /* 陶土紅警示：與香檳金拉開 >45° 色相角，避免紅眼與特價金混淆 */
+  --color-amber-soft: oklch(62% 0.125 26 / 0.18);
+  --color-amber-bd: oklch(68% 0.120 26 / 0.44);
+  --color-amber-ink: oklch(79% 0.115 26);
+
+  --color-early-soft: transparent;
+  --color-early-bd: transparent;
+  --color-early-text: var(--color-muted);
+
+  --color-focus: oklch(82% 0.116 74);
+  --scrim-accordion: linear-gradient(180deg, oklch(8% 0.004 60 / 0.10) 0%, oklch(8% 0.004 60 / 0.36) 54%, oklch(7% 0.005 60 / 0.92) 100%);
+  --shadow-glass: 0 4px 16px oklch(4% 0.006 260 / 0.40), 0 22px 46px -24px oklch(3% 0.006 260 / 0.80);
+
+  --trend-lcc: oklch(81% 0.116 74);
+  --trend-fsc: oklch(76% 0.098 164);
+  --trend-grid: oklch(100% 0 0 / 0.09);
+  --trend-label: oklch(74% 0.006 80);
+  --trend-dot-bg: oklch(20.5% 0.006 260);
+  --scrollbar-thumb: oklch(42% 0.008 260 / 0.55);
+
+  --font-display: "Cormorant Garamond", "Noto Serif TC", Georgia, serif;
+  --font-body: "Hanken Grotesk", "Noto Sans TC", "Microsoft JhengHei", system-ui, sans-serif;
+  --radius-lg: 16px;
+  --radius-md: 12px;
   --radius-sm: 8px;
   --radius-pill: 999px;
-  --font-display: "Wix Madefor Display", "Noto Sans TC", "Microsoft JhengHei", system-ui, sans-serif;
-  --font-body: "Wix Madefor Display", "Noto Sans TC", "Microsoft JhengHei", system-ui, sans-serif;
+  --container: 1380px;
+  --gutter: 28px;
+  --dur-fast: 150ms;
+  --dur-med: 320ms;
 }
 
+:root[data-theme="light"] {
+  color-scheme: light;
+  --color-paper: oklch(95.5% 0.008 82);
+  --color-paper-2: oklch(97.5% 0.006 82);
+  --color-card: oklch(99% 0.004 82);
+  --glass-surface: oklch(99% 0.005 82 / 0.90);
+  --glass-surface-strong: oklch(99.5% 0.004 82 / 0.96);
+  --glass-surface-soft: oklch(94.5% 0.008 82 / 0.85);
+  --panel-surface: var(--glass-surface);
+  --glass-border: oklch(22% 0.015 250 / 0.12);
+  --glass-border-strong: oklch(22% 0.015 250 / 0.22);
+  --glass-highlight: inset 0 0 0 0 transparent;
+  --panel-blur: none;
+  --float-blur: blur(14px);
+  --color-active-surface: oklch(92% 0.024 76 / 0.96);
+  --ambient-veil: oklch(95.5% 0.008 82 / 1);
+  --ambient-filter: none;
+
+  --color-ink: oklch(20% 0.016 250);
+  --color-ink-2: oklch(34% 0.016 250);
+  --color-muted: oklch(46% 0.016 250);
+  --color-rule: oklch(22% 0.015 250 / 0.11);
+  --color-rule-strong: oklch(22% 0.015 250 / 0.20);
+
+  --color-accent: oklch(47% 0.118 68);
+  --color-accent-hi: oklch(41% 0.118 68);
+  --color-accent-soft: oklch(58% 0.115 70 / 0.13);
+  --color-accent-bd: oklch(50% 0.115 68 / 0.44);
+  --color-accent-text: oklch(43% 0.116 66);
+  --color-accent-ink: oklch(98.5% 0.005 80);
+  --color-shimmer: oklch(58% 0.115 70 / 0.20);
+
+  --color-celadon: oklch(42% 0.098 164);
+  --color-celadon-soft: oklch(52% 0.095 164 / 0.13);
+  --color-celadon-bd: oklch(45% 0.095 164 / 0.40);
+
+  --color-slate-soft: oklch(22% 0.015 250 / 0.07);
+  --color-slate-bd: oklch(22% 0.015 250 / 0.22);
+  --color-slate-text: oklch(34% 0.016 250);
+
+  --color-amber-soft: oklch(56% 0.125 26 / 0.14);
+  --color-amber-bd: oklch(50% 0.120 26 / 0.36);
+  --color-amber-ink: oklch(43% 0.122 26);
+
+  --color-early-soft: transparent;
+  --color-early-bd: transparent;
+  --color-early-text: var(--color-muted);
+
+  --color-focus: oklch(47% 0.118 68);
+  --shadow-glass: 0 4px 16px oklch(20% 0.015 250 / 0.07), 0 18px 40px -22px oklch(20% 0.015 250 / 0.14);
+
+  --trend-lcc: oklch(47% 0.118 68);
+  --trend-fsc: oklch(42% 0.098 164);
+  --trend-grid: oklch(22% 0.015 250 / 0.11);
+  --trend-label: oklch(42% 0.016 250);
+  --trend-dot-bg: oklch(99% 0.004 82);
+  --scrollbar-thumb: oklch(55% 0.012 82 / 0.45);
+}
+:root[data-theme="light"] .ambient-layer { display: none; }
+
 *, *::before, *::after { box-sizing: border-box; }
+html {
+  scrollbar-gutter: stable;
+  scrollbar-width: thin;
+  scrollbar-color: var(--scrollbar-thumb) transparent;
+}
 html, body { overflow-x: clip; }
-html { scrollbar-color: var(--color-muted) var(--color-paper); }
 body {
   margin: 0;
+  position: relative;
   background: var(--color-paper);
   color: var(--color-ink);
   font-family: var(--font-body);
-  font-size: var(--text-md);
+  font-size: 0.94rem;
   line-height: 1.55;
   font-variant-numeric: tabular-nums;
-  caret-color: var(--color-accent-2);
   -webkit-font-smoothing: antialiased;
 }
-::selection { background: var(--color-accent-2); color: var(--color-accent-ink); }
 :focus-visible { outline: 2px solid var(--color-focus); outline-offset: 2px; }
-a { color: inherit; text-underline-offset: 0.18em; }
 button, input, select { font: inherit; color: inherit; }
-button, a, select, summary { cursor: pointer; -webkit-tap-highlight-color: transparent; }
+button, a, select, summary { cursor: pointer; }
+/* 僅對小型操作按鈕與 CTA 套用按壓回饋，排除大型風琴與回程卡片 */
+.paper-toggle:active:not(:disabled),
+.country-tab:active:not(:disabled),
+.e-chip:active:not(:disabled),
+.seg-btn:active:not(:disabled),
+.quiet-action:active:not(:disabled),
+.quiet-chip:active:not(:disabled),
+.btn-primary:active,
+.btn-secondary:active,
+.expand-btn:active:not(:disabled),
+.sheet-close:active:not(:disabled),
+.back-top:active:not(:disabled),
+.active-pill:active:not(:disabled) {
+  transform: scale(0.97);
+}
 h1, h2, h3 {
   margin: 0;
   font-family: var(--font-display);
-  font-weight: 600;
-  line-height: 1.12;
-  letter-spacing: -0.02em;
+  font-weight: 700;
+  line-height: 1.1;
   overflow-wrap: break-word;
   min-width: 0;
   text-wrap: balance;
@@ -276,6 +359,47 @@ p { margin: 0; }
 svg { display: block; }
 [hidden], .hidden { display: none !important; }
 
+.skip-link {
+  position: fixed;
+  top: -120px;
+  left: 16px;
+  z-index: 120;
+  padding: 8px 16px;
+  border-radius: var(--radius-pill);
+  background: var(--color-accent);
+  color: var(--color-accent-ink);
+  font-size: 0.8rem;
+  font-weight: 700;
+  text-decoration: none;
+  box-shadow: var(--shadow-glass);
+  transition: top var(--dur-fast) ease;
+}
+.skip-link:focus { top: 14px; }
+
+/* 固定低彩暗色背景層 */
+.ambient-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 0;
+  pointer-events: none;
+  overflow: hidden;
+  contain: strict;
+  background: var(--color-paper);
+}
+.ambient-layer {
+  position: absolute;
+  inset: -36px;
+  background-size: cover;
+  background-position: center;
+  filter: var(--ambient-filter);
+  transform: scale(1.06);
+}
+.ambient-veil {
+  position: absolute;
+  inset: 0;
+  background: var(--ambient-veil);
+}
+
 .wrap {
   width: 100%;
   max-width: var(--container);
@@ -283,1651 +407,2050 @@ svg { display: block; }
   padding-inline: var(--gutter);
 }
 
-.skip-link {
-  position: fixed;
-  top: 12px;
-  left: 12px;
-  z-index: 1000;
-  padding: 8px 16px;
-  border-radius: var(--radius-pill);
-  background: var(--color-paper);
-  color: var(--color-ink);
-  border: 2px solid var(--color-focus);
-  font-size: var(--text-xs);
-  font-weight: 700;
-  text-decoration: none;
-  transform: translateY(-200%);
-  transition: transform var(--dur-micro) ease;
-}
-.skip-link:focus,
-.skip-link:focus-visible {
-  transform: translateY(0);
-}
-
-/* Top Scroll Progress Hairline */
-.scroll-progress {
-  position: fixed;
-  top: 0;
-  left: 0;
-  width: 100%;
-  height: 2px;
-  z-index: 900;
-  pointer-events: none;
-  background: linear-gradient(90deg, var(--color-accent-2) 0%, var(--color-accent) 62%, var(--color-accent-hi) 100%);
-  transform-origin: left center;
-  transform: scaleX(0);
-  will-change: transform;
-}
-
-/* Full-Bleed Golden Hour Hero */
-.dusk-hero {
+/* 融合式報頭 */
+.masthead {
   position: relative;
-  overflow: hidden;
-  background: var(--color-paper);
-  padding-block: var(--space-2xl) var(--space-xl);
-}
-.hero-backdrop,
-.hero-backdrop-alt {
-  position: absolute;
-  inset: -8% 0;
-  background-size: cover;
-  background-position: center 40%;
-  pointer-events: none;
-  z-index: 0;
-  will-change: transform;
-}
-.hero-backdrop {
-  background-image: url("{{ hero_photo_url }}");
-}
-.hero-backdrop-alt {
-  opacity: 0;
-  visibility: hidden;
-}
-.hero-scrim {
-  position: absolute;
-  inset: 0;
-  pointer-events: none;
   z-index: 1;
-  background:
-    radial-gradient(ellipse 75% 65% at 78% 35%, oklch(20% 0.03 274 / 0.16), transparent 72%),
-    linear-gradient(180deg, var(--hero-scrim-top) 0%, var(--hero-scrim-mid) 62%, var(--color-paper) 92%, var(--color-paper) 100%);
+  padding-block: 24px 6px;
 }
-.dusk-hero > .wrap {
-  position: relative;
-  z-index: 2;
+.masthead-divider {
+  padding-bottom: 18px;
+  border-bottom: 1px solid var(--color-rule-strong);
 }
-.hero-split {
-  display: grid;
-  grid-template-columns: minmax(0, 0.92fr) minmax(0, 1.28fr);
-  gap: var(--space-xl);
-  align-items: center;
+.masthead-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  justify-content: space-between;
+  gap: 14px 24px;
 }
-.hero-title {
-  font-size: clamp(1.9rem, 3.1vw, var(--text-3xl));
-  color: var(--color-ink);
+.masthead-title-wrap {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
 }
-.hero-sub {
-  margin-top: var(--space-sm);
-  color: var(--color-ink-2);
-  font-size: var(--text-sm);
-  max-width: 42ch;
-}
-.hero-meta {
-  margin-top: var(--space-xs);
-  font-size: var(--text-xs);
-  color: var(--color-muted);
+.masthead-top-line {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
-  gap: var(--space-xs);
+  gap: 10px;
+}
+.hero-title {
+  font-size: clamp(1.9rem, 3.1vw, 2.65rem);
+  letter-spacing: -0.02em;
+  color: var(--color-ink);
+}
+.masthead-meta-wrap {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 12px;
+}
+.masthead-meta {
+  font-size: 0.8rem;
+  color: var(--color-ink-2);
 }
 .stale-badge {
   display: inline-flex;
   align-items: center;
-  padding: 2px var(--space-xs);
-  border-radius: var(--radius-pill);
-  border: 1px solid oklch(83% 0.10 62 / 0.45);
-  background: oklch(24% 0.04 62 / 0.72);
-  color: var(--color-accent-2);
-  font-size: var(--text-xs);
+  padding: 2px 10px;
+  border-radius: var(--radius-sm);
+  background: var(--color-amber-soft);
+  border: 1px solid var(--color-amber-bd);
+  color: var(--color-amber-ink);
+  font-size: 0.72rem;
   font-weight: 600;
 }
-.hero-controls {
-  margin-top: var(--space-lg);
+.masthead-actions {
   display: flex;
-  gap: var(--space-xs);
   flex-wrap: wrap;
   align-items: center;
+  gap: 8px;
 }
-.hero-help {
-  margin-top: var(--space-sm);
-  max-width: 48ch;
-  font-size: var(--text-xs);
+.paper-toggle {
+  min-height: 36px;
+  padding: 6px 14px;
+  border-radius: var(--radius-pill);
+  border: 1px solid var(--glass-border);
+  background: var(--glass-surface-soft);
   color: var(--color-ink-2);
+  font-size: 0.78rem;
+  font-weight: 600;
+  transition: background-color var(--dur-fast) ease, border-color var(--dur-fast) ease, color var(--dur-fast) ease, transform 90ms ease;
 }
-.hero-help summary {
+.paper-toggle:hover { border-color: var(--glass-border-strong); color: var(--color-ink); }
+.paper-toggle[aria-pressed="true"] {
+  border-color: var(--color-accent-bd);
+  background: var(--color-active-surface);
+  color: var(--color-accent-text);
+}
+.theme-toggle {
   display: inline-flex;
   align-items: center;
-  gap: var(--space-2xs);
-  list-style: none;
+  gap: 6px;
+}
+.help-details {
+  margin-top: 10px;
+  font-size: 0.78rem;
   color: var(--color-ink-2);
-  font-weight: 600;
-  text-decoration: underline;
-  text-underline-offset: 0.2em;
 }
-.hero-help summary::-webkit-details-marker { display: none; }
-.hero-help summary:hover { color: var(--color-accent-2); }
-.hero-help-body {
-  margin-top: var(--space-xs);
-  padding: var(--space-sm) var(--space-md);
-  border-radius: var(--radius-inner);
+.help-details summary {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  list-style: none;
+  font-weight: 600;
+}
+.help-details summary::-webkit-details-marker { display: none; }
+.help-details summary:hover { color: var(--color-accent-text); }
+.help-body {
+  margin-top: 10px;
+  padding: 12px 16px;
+  border-radius: var(--radius-md);
+  background: var(--glass-surface-strong);
+  backdrop-filter: var(--float-blur);
+  -webkit-backdrop-filter: var(--float-blur);
   border: 1px solid var(--glass-border);
-  background: var(--glass);
-  backdrop-filter: blur(14px);
-  -webkit-backdrop-filter: blur(14px);
-  line-height: 1.6;
-}
-.hero-help-body ul {
-  margin: 0;
-  padding-left: 1.15em;
-  display: flex;
-  flex-direction: column;
-  gap: var(--space-2xs);
-}
-.hero-help-body strong { color: var(--color-ink); }
-.glass-toggle {
-  padding: var(--space-xs) var(--space-md);
-  min-height: 36px;
-  border-radius: var(--radius-pill);
-  border: 1px solid var(--glass-btn-border);
-  background: var(--glass-btn-bg);
-  backdrop-filter: blur(12px);
-  -webkit-backdrop-filter: blur(12px);
   color: var(--color-ink);
-  font-size: var(--text-xs);
-  font-weight: 600;
-  white-space: nowrap;
-  transition: background-color var(--dur-micro) ease, border-color var(--dur-micro) ease;
+  line-height: 1.65;
+  box-shadow: var(--glass-highlight), var(--shadow-glass);
 }
-.glass-toggle:hover { border-color: var(--color-ink); }
-.glass-toggle:active { transform: translateY(1px); }
-.glass-toggle[aria-pressed="true"] {
-  border-color: var(--color-accent-2);
-  color: var(--color-accent-2);
-}
+.help-body ul { margin: 0; padding-left: 1.2em; }
+.mini-table-wrap { overflow-x: auto; margin-top: 8px; }
 
-/* Smoked Glass Top-3 Panel */
-.glass-panel {
-  position: relative;
-  overflow: hidden;
-  background: var(--glass);
-  backdrop-filter: blur(22px);
-  -webkit-backdrop-filter: blur(22px);
-  border-radius: var(--radius-card);
-  padding: var(--space-md) var(--space-lg);
-  border: 1px solid var(--glass-border);
-  box-shadow: var(--shadow-glass);
-  display: flex;
-  flex-direction: column;
-  gap: var(--space-sm);
-  color: var(--color-ink);
+.gallery-note {
+  font-size: 0.78rem;
+  font-weight: 500;
+  color: var(--color-ink-2);
 }
-.glass-spotlight {
-  position: absolute;
-  top: 0;
-  left: 0;
-  width: 360px;
-  height: 360px;
-  margin-left: -180px;
-  margin-top: -180px;
-  border-radius: 50%;
-  pointer-events: none;
-  z-index: 0;
-  opacity: 0;
-  background: radial-gradient(circle, oklch(85% 0.09 62 / 0.14) 0%, oklch(78% 0.10 274 / 0.06) 44%, transparent 72%);
-  will-change: transform, opacity;
-}
-.glass-head,
-.hero-grid {
-  position: relative;
-  z-index: 1;
-}
-.glass-head {
-  display: flex;
-  align-items: baseline;
-  justify-content: space-between;
-  gap: var(--space-sm);
-  padding-bottom: var(--space-xs);
-  border-bottom: 1px solid var(--glass-border-soft);
-  font-size: var(--text-xs);
-  color: var(--color-muted);
-}
-.hero-grid {
-  display: flex;
-  flex-direction: column;
-  gap: 0;
-}
-.glass-row {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr) auto auto;
-  gap: var(--space-md);
+.seal-s,
+.seal-a,
+.seal-b,
+.seal-inv {
+  display: inline-flex;
   align-items: center;
-  padding: var(--space-sm) var(--space-xs);
+  white-space: nowrap;
+}
+.seal-s {
+  padding: 2px 8px;
   border-radius: var(--radius-sm);
-  background: transparent;
-  border: 0;
-  border-top: 1px solid var(--glass-border-soft);
-  transition: background-color 200ms ease;
+  background: var(--color-accent-soft);
+  color: var(--color-accent-text);
+  border: 1px solid var(--color-accent-bd);
+  font-size: 0.72rem;
+  font-weight: 700;
 }
-.glass-row:first-child {
-  border-top: 0;
-  padding-top: var(--space-2xs);
+.seal-a {
+  padding: 2px 8px;
+  border-radius: var(--radius-sm);
+  background: var(--color-slate-soft);
+  color: var(--color-slate-text);
+  border: 1px solid var(--color-slate-bd);
+  font-size: 0.72rem;
+  font-weight: 600;
 }
-.glass-row:last-child {
-  padding-bottom: var(--space-2xs);
+.seal-b {
+  padding: 2px 8px;
+  border-radius: var(--radius-sm);
+  background: var(--glass-surface-soft);
+  color: var(--color-muted);
+  border: 1px solid var(--glass-border);
+  font-size: 0.72rem;
+  font-weight: 600;
 }
-.glass-row:hover {
-  background: oklch(100% 0 0 / 0.055);
+.seal-inv {
+  padding: 2px 8px;
+  border-radius: var(--radius-sm);
+  background: var(--color-celadon-soft);
+  color: var(--color-celadon);
+  border: 1px solid var(--color-celadon-bd);
+  font-size: 0.72rem;
+  font-weight: 600;
 }
-.gr-top {
-  display: flex;
-  align-items: center;
-  gap: var(--space-2xs);
-}
-.gr-star-btn {
-  width: 26px;
-  height: 26px;
-  border: 0;
+.star-btn {
+  width: 28px;
+  height: 28px;
   border-radius: var(--radius-pill);
-  background: transparent;
+  border: 1px solid var(--glass-border-strong);
+  background: var(--glass-surface-strong);
   color: var(--color-muted);
   display: grid;
   place-items: center;
   padding: 0;
-  flex-shrink: 0;
-  transition: color var(--dur-micro) ease, background-color var(--dur-micro) ease;
+  transition: border-color var(--dur-fast) ease, color var(--dur-fast) ease, background-color var(--dur-fast) ease;
 }
-.gr-star-btn:hover {
-  color: var(--color-ink);
-  background: oklch(100% 0 0 / 0.10);
+.star-btn:hover { border-color: var(--color-accent-bd); color: var(--color-ink); }
+.star-btn[aria-pressed="true"] {
+  border-color: var(--color-accent-bd);
+  background: var(--color-accent-soft);
+  color: var(--color-accent-text);
 }
-.gr-star-btn:active { transform: translateY(1px); }
-.gr-star-btn[aria-pressed="true"] {
-  color: var(--color-accent-2);
+@keyframes starBounce {
+  0% { transform: scale(1); }
+  50% { transform: scale(1.2); }
+  100% { transform: scale(1); }
 }
-.gr-star-btn[aria-pressed="true"] svg {
-  fill: var(--color-accent-2);
-  stroke: var(--color-accent-2);
+.star-btn[aria-pressed="true"] svg {
+  fill: var(--color-accent-text);
+  animation: starBounce 220ms cubic-bezier(0.22, 1, 0.36, 1);
 }
-.gr-tag {
-  font-size: var(--text-xs);
-  color: var(--color-accent-2);
-  font-weight: 600;
-}
-.gr-route {
-  margin-top: var(--space-2xs);
-  font-size: var(--text-md);
-  font-weight: 600;
-  color: var(--color-ink);
-  display: flex;
-  flex-wrap: wrap;
-  align-items: baseline;
-  gap: var(--space-2xs) var(--space-xs);
-}
-.gr-airline {
-  color: var(--color-ink-2);
-  font-size: var(--text-sm);
-  font-weight: 500;
-}
-.gr-sub {
-  margin-top: var(--space-2xs);
-  font-size: var(--text-xs);
-  color: var(--color-muted);
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: var(--space-2xs) var(--space-xs);
-}
-.gr-slot {
-  display: inline-flex;
-  align-items: center;
-  padding: 1px 6px;
-  border-radius: var(--radius-pill);
-  border: 1px solid var(--glass-border);
-  background: oklch(100% 0 0 / 0.06);
-  color: var(--color-ink-2);
-  font-size: 0.7rem;
-  font-weight: 600;
-  white-space: nowrap;
-}
-.gr-slot-warn {
-  border-color: oklch(83% 0.10 62 / 0.45);
-  background: oklch(24% 0.04 62 / 0.72);
-  color: var(--color-accent-2);
-}
-.gr-empty {
-  padding: var(--space-md);
-  border-radius: var(--radius-inner);
-  background: var(--glass-row);
-  border: 1px solid var(--glass-border-soft);
-  font-size: var(--text-xs);
-  color: var(--color-ink-2);
-  line-height: 1.6;
-}
-.gr-price-box { text-align: right; }
-.gr-price {
-  font-size: var(--text-xl);
-  font-weight: 700;
-  color: var(--color-accent-2);
-  line-height: 1.05;
-  font-variant-numeric: tabular-nums;
-}
-.gr-save {
-  margin-top: var(--space-2xs);
-  font-size: var(--text-xs);
-  color: var(--color-ink-2);
-}
-.gr-bag-note {
-  margin-top: 2px;
-  font-size: 0.7rem;
-  color: var(--color-muted);
-}
-.gr-actions {
-  display: flex;
-  flex-direction: column;
-  align-items: flex-end;
-  gap: var(--space-2xs);
-}
-.gr-compare {
-  display: flex;
-  align-items: center;
-  justify-content: flex-end;
-  gap: var(--space-xs);
-  flex-wrap: nowrap;
-}
-.gr-sub-link {
-  font-size: var(--text-xs);
-  color: var(--color-ink-2);
-  text-decoration: none;
-  white-space: nowrap;
-  transition: color var(--dur-micro) ease;
-}
-.gr-sub-link:hover { color: var(--color-accent-2); text-decoration: underline; }
-.gr-sub-link:active { transform: translateY(1px); }
 
-/* Single Filled Primary Button Recipe (Periwinkle) */
-.btn-primary {
+.btn-primary,
+.btn-secondary {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  padding: var(--space-xs) var(--space-md);
-  min-height: 36px;
   border-radius: var(--radius-pill);
-  border: 1px solid var(--color-accent);
+  text-decoration: none;
+  white-space: nowrap;
+  transition: background-color var(--dur-fast) ease, border-color var(--dur-fast) ease, color var(--dur-fast) ease, transform 90ms ease;
+}
+.btn-primary {
+  min-height: 30px;
+  padding: 4px 12px;
   background: var(--color-accent);
   color: var(--color-accent-ink);
-  text-decoration: none;
-  font-size: var(--text-xs);
+  font-size: 0.75rem;
   font-weight: 700;
-  white-space: nowrap;
-  box-shadow: var(--shadow-elev);
-  transition: background-color var(--dur-micro) ease, border-color var(--dur-micro) ease, box-shadow 220ms ease;
 }
-.btn-primary:hover {
-  background: var(--color-accent-hi);
-  border-color: var(--color-accent-hi);
-  box-shadow: var(--shadow-elev-hi);
-}
-.btn-primary:active { transform: translateY(1px); }
-
-.btn-glass-outline {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  padding: var(--space-xs) var(--space-md);
-  min-height: 36px;
-  border-radius: var(--radius-pill);
-  border: 1px solid var(--glass-btn-border);
-  background: transparent;
+.btn-primary:hover { background: var(--color-accent-hi); }
+.btn-secondary {
+  min-height: 32px;
+  padding: 5px 12px;
+  background: var(--glass-surface-strong);
+  border: 1px solid var(--glass-border-strong);
   color: var(--color-ink);
-  text-decoration: none;
-  font-size: var(--text-xs);
-  font-weight: 600;
-  white-space: nowrap;
-  transition: border-color var(--dur-micro) ease, color var(--dur-micro) ease;
+  font-size: 0.74rem;
+  font-weight: 500;
 }
-.btn-glass-outline:hover { border-color: var(--color-accent-2); color: var(--color-accent-2); }
-.btn-glass-outline:active { transform: translateY(1px); }
+.btn-secondary:hover {
+  background: var(--color-accent-soft);
+  border-color: var(--color-accent-bd);
+  color: var(--color-accent-text);
+}
 
-/* Single-Row Horizontal Scroll City Photo Strip + Country Tabs */
-.cities-band {
-  padding-block: var(--space-md) var(--space-xl);
+/* 常駐最低價風琴攝影廊 */
+.gallery-hero {
+  position: relative;
+  z-index: 1;
+  padding-block: 18px 8px;
 }
-.band-head {
+.gallery-divider {
+  padding-bottom: 18px;
+  border-bottom: 1px solid var(--color-rule);
+}
+.gallery-head {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
-  gap: var(--space-sm);
-  margin-bottom: var(--space-sm);
-  flex-wrap: wrap;
+  gap: 8px 12px;
+  margin-bottom: 12px;
 }
-.band-head-left {
+.geo-bar {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
-  gap: var(--space-sm);
-  flex-wrap: wrap;
+  gap: 8px;
 }
-.band-title {
-  font-size: var(--text-lg);
-  color: var(--color-ink);
-}
-.band-note {
-  font-size: var(--text-xs);
+.geo-sep {
   color: var(--color-muted);
-}
-.country-tabs {
-  display: flex;
-  gap: var(--space-xs);
-  flex-wrap: wrap;
-}
-.c-tab {
-  padding: var(--space-xs) var(--space-sm);
-  min-height: 36px;
-  border-radius: var(--radius-pill);
-  border: 1px solid var(--color-rule);
-  background: var(--color-paper-2);
-  color: var(--color-ink-2);
-  font-size: var(--text-xs);
-  font-weight: 600;
-  white-space: nowrap;
-  transition: background-color var(--dur-micro) ease, border-color var(--dur-micro) ease, color var(--dur-micro) ease;
-}
-.c-tab:hover {
-  border-color: var(--color-ink-2);
-  color: var(--color-ink);
-}
-.c-tab[aria-pressed="true"] {
-  border-color: var(--color-accent-2);
-  background: oklch(83% 0.10 62 / 0.14);
-  color: var(--color-accent-2);
-}
-.city-strip-wrap {
-  position: relative;
-}
-.city-strip-wrap::before,
-.city-strip-wrap::after {
-  content: "";
-  position: absolute;
-  top: 6px;
-  bottom: 10px;
-  width: 44px;
-  z-index: 4;
-  pointer-events: none;
-  opacity: 0;
-  transition: opacity var(--dur-micro) ease;
-}
-.city-strip-wrap::before {
-  left: 0;
-  background: linear-gradient(90deg, var(--color-paper) 12%, transparent 100%);
-}
-.city-strip-wrap::after {
-  right: 0;
-  background: linear-gradient(270deg, var(--color-paper) 12%, transparent 100%);
-}
-.city-strip-wrap.has-left-fade::before,
-.city-strip-wrap.has-right-fade::after {
-  opacity: 1;
-}
-.city-strip {
-  display: flex;
-  flex-wrap: nowrap;
-  gap: var(--space-sm);
-  overflow-x: auto;
-  overscroll-behavior-x: contain;
-  scroll-snap-type: x proximity;
-  scroll-behavior: smooth;
-  scrollbar-width: none;
-  padding: 8px 4px 12px;
-  -webkit-overflow-scrolling: touch;
-}
-.city-strip::-webkit-scrollbar { display: none; }
-.city-strip.is-dragging,
-.city-strip.is-dragging .dc-card {
-  cursor: grabbing;
-}
-.city-strip.is-dragging {
-  scroll-snap-type: none;
-  scroll-behavior: auto;
+  font-size: 0.78rem;
   user-select: none;
 }
-.strip-nav {
-  position: absolute;
-  top: 50%;
-  transform: translateY(-50%);
-  z-index: 6;
-  width: 36px;
-  height: 36px;
-  border-radius: 50%;
-  border: 1px solid var(--glass-btn-border);
-  background: oklch(14% 0.018 268 / 0.82);
-  backdrop-filter: blur(10px);
-  -webkit-backdrop-filter: blur(10px);
-  color: var(--color-ink);
-  font-size: 1.25rem;
-  line-height: 1;
-  display: grid;
-  place-items: center;
-  box-shadow: 0 8px 20px -6px oklch(4% 0.02 268 / 0.8);
-  transition: border-color var(--dur-micro) ease, background-color var(--dur-micro) ease, opacity var(--dur-micro) ease;
-}
-.strip-nav:hover {
-  border-color: var(--color-accent-2);
-  color: var(--color-accent-2);
-}
-.strip-nav.prev { left: -14px; }
-.strip-nav.next { right: -14px; }
-.dc-card {
-  position: relative;
-  overflow: hidden;
-  flex: 0 0 172px;
-  scroll-snap-align: start;
-  border-radius: var(--radius-inner);
-  border: 1px solid var(--color-rule);
-  aspect-ratio: 4 / 5;
-  padding: var(--space-sm);
-  text-align: left;
-  color: var(--color-ink);
-  background: var(--color-paper-2);
+.country-strip {
   display: flex;
-  flex-direction: column;
-  justify-content: flex-end;
-  transition: border-color 220ms ease, box-shadow 260ms ease;
+  flex-wrap: wrap;
+  gap: 8px;
 }
-.dc-card img {
+.country-tab {
+  min-height: 32px;
+  padding: 4px 14px;
+  border-radius: var(--radius-pill);
+  border: 1px solid var(--glass-border);
+  background: var(--glass-surface-soft);
+  color: var(--color-ink-2);
+  font-size: 0.78rem;
+  font-weight: 600;
+  transition: background-color var(--dur-fast) ease, color var(--dur-fast) ease, border-color var(--dur-fast) ease, transform 90ms ease;
+}
+.country-tab:hover { border-color: var(--glass-border-strong); color: var(--color-ink); }
+.country-tab[aria-pressed="true"] {
+  background: var(--color-active-surface);
+  border-color: var(--color-accent-bd);
+  color: var(--color-accent-text);
+}
+
+.accordion-rail {
+  display: flex;
+  gap: 8px;
+  height: 300px;
+  contain: layout style;
+  scrollbar-width: thin;
+  scrollbar-color: var(--scrollbar-thumb) transparent;
+}
+.accordion-rail.is-empty {
+  height: auto;
+}
+.acc-panel {
+  position: relative;
+  flex: 1 1 0;
+  min-width: 82px;
+  border: 1px solid var(--glass-border);
+  border-radius: var(--radius-lg);
+  overflow: hidden;
+  background: var(--color-paper);
+  color: var(--color-ink);
+  padding: 0;
+  text-align: left;
+  contain: layout style paint;
+  box-shadow: var(--shadow-glass);
+  transition: flex-grow 360ms cubic-bezier(0.22, 1, 0.36, 1), border-color var(--dur-fast) ease, box-shadow var(--dur-fast) ease;
+}
+.acc-panel.is-open {
+  flex: 3.1 1 0;
+  border-color: var(--glass-border-strong);
+}
+.acc-panel[aria-pressed="true"] {
+  border-color: var(--color-accent);
+  box-shadow: 0 0 0 1px var(--color-accent), var(--shadow-glass);
+}
+.acc-img {
   position: absolute;
   inset: 0;
   width: 100%;
   height: 100%;
   object-fit: cover;
-  filter: brightness(0.66) saturate(0.96);
-  pointer-events: none;
+  transform: scale(1.03);
+  transition: transform 360ms cubic-bezier(0.22, 1, 0.36, 1), opacity var(--dur-med) ease;
+  opacity: 0.80;
 }
-.dc-card::before {
-  content: "";
-  position: absolute;
-  inset: 0;
-  z-index: 1;
-  background: oklch(12% 0.016 268 / 0.36);
-  opacity: 0;
-  pointer-events: none;
-  transition: opacity 220ms ease;
+.acc-panel.is-open .acc-img {
+  transform: scale(1);
+  opacity: 0.95;
 }
-.dc-glare {
-  display: none;
-  position: absolute;
-  top: 0;
-  left: 0;
-  width: 220px;
-  height: 220px;
-  margin-left: -110px;
-  margin-top: -110px;
-  border-radius: 50%;
-  pointer-events: none;
-  z-index: 1;
-  opacity: 0;
-  background: radial-gradient(circle, oklch(98% 0.03 75 / 0.24) 0%, transparent 68%);
-  will-change: transform, opacity;
-}
-@media (hover: hover) and (pointer: fine) {
-  .dc-card img {
-    transition: filter var(--dur-short) ease;
-    will-change: transform;
-  }
-  .dc-glare { display: block; }
-  .dc-card:hover {
-    border-color: var(--color-ink-2);
-    box-shadow: 0 20px 34px -18px oklch(4% 0.02 268 / 0.85);
-  }
-  .dc-card:hover img { filter: brightness(0.78) saturate(1.04); }
-  .city-strip.has-selection .dc-card:not([aria-pressed="true"]):hover::before {
-    opacity: 0.08;
-  }
-}
-.dc-card[aria-pressed="true"] {
-  border-color: var(--color-accent-2);
-  box-shadow: inset 0 0 0 1px var(--color-accent-2), 0 16px 32px -16px oklch(4% 0.015 268 / 0.85);
-}
-.city-strip.has-selection .dc-card:not([aria-pressed="true"])::before {
+.acc-panel[aria-pressed="true"] .acc-img {
   opacity: 1;
+  transform: scale(1);
 }
-.dc-card::after {
-  content: "";
+/* 以暗色遮罩純 opacity 取代 filter: saturate() 動畫，維持純 GPU 合成 */
+.acc-dim {
   position: absolute;
   inset: 0;
+  background: var(--color-paper);
+  opacity: 0;
   pointer-events: none;
-  background: linear-gradient(180deg, transparent 26%, oklch(12% 0.016 268 / 0.44) 62%, var(--card-scrim-end) 100%);
+  transition: opacity 260ms ease;
 }
-.dc-content { position: relative; z-index: var(--z-content); }
-.dc-city { font-size: var(--text-md); font-weight: 700; color: var(--color-ink); }
-.dc-price {
-  margin-top: var(--space-2xs);
-  font-size: var(--text-lg);
-  font-weight: 700;
-  color: var(--color-accent-2);
-  font-variant-numeric: tabular-nums;
+.accordion-rail.has-city-selection .acc-panel[aria-pressed="false"] .acc-dim {
+  opacity: 0.56;
 }
-.dc-air {
-  font-size: var(--text-xs);
-  color: var(--color-ink-2);
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
+.accordion-rail.has-city-selection .acc-panel[aria-pressed="false"]:hover .acc-dim,
+.accordion-rail.has-city-selection .acc-panel[aria-pressed="false"]:focus-visible .acc-dim {
+  opacity: 0.16;
+}
+.acc-scrim {
+  position: absolute;
+  inset: 0;
+  background: var(--scrim-accordion);
+  pointer-events: none;
+  border-radius: inherit;
 }
 
-/* Bone Well: Calm High-Readability Flight Explorer */
-.well-band {
-  padding-bottom: var(--space-2xl);
-}
-.bone-well {
-  color-scheme: light;
-  scrollbar-color: var(--color-well-muted) var(--color-well);
-  background: var(--color-well);
-  color: var(--color-well-ink);
-  border-radius: var(--radius-card);
-  padding: var(--space-lg);
-  box-shadow: 0 28px 60px -32px oklch(5% 0.02 268 / 0.72);
-  scroll-margin-top: 12px;
-}
-.bone-well :focus-visible { outline-color: var(--color-well-link); }
-.well-controls {
+.acc-collapsed {
+  position: absolute;
+  inset: 0;
+  z-index: 2;
+  padding: 12px 6px;
   display: flex;
+  flex-direction: column;
+  justify-content: flex-end;
+  align-items: center;
+  text-align: center;
+  pointer-events: none;
+  opacity: 0;
+  transition: opacity 150ms ease;
+}
+.js .acc-panel:not(.is-open) .acc-collapsed { opacity: 1; }
+.js .acc-panel.is-open .acc-collapsed { opacity: 0; }
+.acc-mini-bottom {
+  width: 100%;
+  padding: 6px 4px;
+  border-radius: var(--radius-sm);
+  background: var(--glass-dark-chip);
+  border: 1px solid transparent;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 2px;
+}
+.acc-panel[aria-pressed="true"] .acc-mini-bottom {
+  border-color: var(--color-accent-bd);
+}
+.acc-mini-city {
+  font-size: 0.82rem;
+  font-weight: 700;
+  color: var(--photo-ink);
+  white-space: nowrap;
+}
+.acc-mini-price {
+  font-family: var(--font-body);
+  font-size: 0.94rem;
+  font-weight: 700;
+  line-height: 1.1;
+  font-variant-numeric: tabular-nums;
+  letter-spacing: -0.02em;
+  color: var(--photo-price);
+  white-space: nowrap;
+}
+
+.acc-body {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  z-index: 3;
+  min-width: 220px;
+  padding: 16px;
+  display: flex;
+  flex-direction: column;
+  justify-content: flex-end;
+  color: var(--photo-ink);
+  pointer-events: none;
+  transform: translateY(5px);
+  transition: opacity 180ms ease, transform 240ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+.js .acc-panel:not(.is-open) .acc-body {
+  opacity: 0;
+  transform: translateY(5px);
+}
+.js .acc-panel.is-open .acc-body {
+  opacity: 1;
+  transform: translateY(0);
+}
+.acc-city-row {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 10px;
+}
+.acc-city-name {
+  font-family: var(--font-display);
+  font-size: 1.85rem;
+  font-weight: 700;
+  line-height: 1;
+  white-space: nowrap;
+}
+.acc-city-price {
+  font-family: var(--font-body);
+  font-size: 1.42rem;
+  font-weight: 700;
+  line-height: 1;
+  font-variant-numeric: tabular-nums;
+  letter-spacing: -0.02em;
+  color: var(--photo-price);
+  white-space: nowrap;
+}
+
+/* 滑展／收縮共用抽屜（CSS Grid 0fr -> 1fr，無突兀彈出） */
+.drawer-collapse {
+  display: grid;
+  grid-template-rows: 1fr;
+  opacity: 1;
+  transition: grid-template-rows 280ms cubic-bezier(0.22, 1, 0.36, 1), opacity 220ms ease;
+}
+.js .drawer-collapse:not(.is-open) {
+  grid-template-rows: 0fr;
+  opacity: 0;
+  pointer-events: none;
+}
+.drawer-inner {
+  overflow: hidden;
+  min-height: 0;
+}
+
+/* 主體雙欄與篩選工具列 */
+.almanac-main {
+  position: relative;
+  padding-block: 22px 36px;
+}
+.filter-toolbar {
+  position: relative;
+  z-index: 1;
+  padding: 16px 18px;
+  border-radius: var(--radius-lg);
+  background: var(--panel-surface);
+  border: 1px solid var(--glass-border);
+  color: var(--color-ink);
+  box-shadow: var(--glass-highlight), var(--shadow-glass);
+  margin-bottom: 20px;
+}
+.toolbar-row {
+  display: flex;
+  flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
-  gap: var(--space-sm);
+  gap: 8px;
+}
+.view-primary-row {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+}
+.quick-chips {
+  flex: 1 1 auto;
+}
+.toolbar-actions {
+  margin-left: auto;
+}
+.mobile-drawer-actions {
+  margin-top: 12px;
+  padding-top: 12px;
+  border-top: 1px solid var(--color-rule);
+  display: flex;
   flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 8px;
+}
+@media (min-width: 761px) {
+  #btn-toggle-chart { order: 1; margin-left: auto; }
+  #btn-more-filters { order: 2; }
 }
 .chip-group {
   display: flex;
-  gap: var(--space-xs);
   flex-wrap: wrap;
   align-items: center;
+  gap: 8px;
 }
-.seg-control {
+.seg-group {
   display: inline-flex;
-  align-items: center;
-  padding: 2px;
+  padding: 4px;
   border-radius: var(--radius-pill);
-  border: 1px solid var(--color-well-rule);
-  background: var(--color-well-hover);
-  flex-wrap: wrap;
+  background: var(--glass-surface-soft);
+  border: 1px solid var(--glass-border);
 }
 .seg-btn {
-  padding: var(--space-2xs) var(--space-sm);
-  min-height: 32px;
+  min-height: 30px;
+  padding: 4px 12px;
+  border: 0;
   border-radius: var(--radius-pill);
-  border: 1px solid transparent;
   background: transparent;
-  color: var(--color-well-ink-2);
-  font-size: var(--text-xs);
+  color: var(--color-ink-2);
+  font-size: 0.78rem;
   font-weight: 600;
-  white-space: nowrap;
-  transition: background-color var(--dur-micro) ease, color var(--dur-micro) ease, border-color var(--dur-micro) ease;
+  transition: background-color var(--dur-fast) ease, color var(--dur-fast) ease, box-shadow var(--dur-fast) ease, transform 90ms ease;
 }
-.seg-btn:hover { color: var(--color-well-ink); }
-.seg-btn:active { transform: translateY(1px); }
+.seg-btn:hover { color: var(--color-ink); }
 .seg-btn[aria-pressed="true"] {
-  background: var(--color-well-card);
-  border-color: var(--color-well-ink);
-  color: var(--color-well-ink);
-  font-weight: 700;
+  background: var(--color-active-surface);
+  color: var(--color-accent-text);
+  box-shadow: inset 0 0 0 1px var(--color-accent-bd);
 }
-.w-chip {
-  padding: var(--space-xs) var(--space-sm);
-  min-height: 36px;
+.e-chip {
+  min-height: 33px;
+  padding: 4px 12px;
   border-radius: var(--radius-pill);
-  border: 1px solid var(--color-well-rule);
-  background: var(--color-well-card);
-  color: var(--color-well-ink-2);
-  font-size: var(--text-xs);
+  border: 1px solid var(--glass-border);
+  background: var(--glass-surface-soft);
+  color: var(--color-ink-2);
+  font-size: 0.78rem;
   font-weight: 600;
-  white-space: nowrap;
-  transition: border-color var(--dur-micro) ease, color var(--dur-micro) ease;
+  transition: border-color var(--dur-fast) ease, background-color var(--dur-fast) ease, color var(--dur-fast) ease, transform 90ms ease;
 }
-.w-chip:hover { border-color: var(--color-well-ink); color: var(--color-well-ink); }
-.w-chip:active { transform: translateY(1px); }
-.w-chip[aria-pressed="true"],
-.w-chip[aria-expanded="true"] {
-  border-color: var(--color-well-ink);
-  color: var(--color-well-ink);
-  background: var(--color-well-hover);
-  font-weight: 700;
+.e-chip:hover:not(:disabled) { border-color: var(--glass-border-strong); color: var(--color-ink); }
+.e-chip:disabled { opacity: 0.4; cursor: not-allowed; }
+.e-chip[aria-pressed="true"],
+.e-chip[aria-expanded="true"] {
+  border-color: var(--color-accent-bd);
+  background: var(--color-active-surface);
+  color: var(--color-accent-text);
 }
-.w-chip:disabled {
-  opacity: 0.45;
-  cursor: default;
-  pointer-events: none;
+.quiet-action {
+  min-height: 32px;
+  padding: 4px 8px;
+  border: 0;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--color-ink-2);
+  font-size: 0.78rem;
+  font-weight: 600;
+  transition: background-color var(--dur-fast) ease, color var(--dur-fast) ease, transform 90ms ease;
 }
-.date-filter-bar {
+.quiet-action:hover:not(:disabled) {
+  background: var(--glass-surface-soft);
+  color: var(--color-ink);
+}
+.quiet-action:disabled { opacity: 0.4; cursor: not-allowed; }
+.quiet-chip {
+  min-height: 32px;
+  padding: 4px 12px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--glass-border);
+  background: var(--glass-surface-soft);
+  color: var(--color-ink-2);
+  font-size: 0.78rem;
+  font-weight: 600;
+  transition: border-color var(--dur-fast) ease, background-color var(--dur-fast) ease, color var(--dur-fast) ease, transform 90ms ease;
+}
+.quiet-chip:hover { border-color: var(--glass-border-strong); color: var(--color-ink); }
+.quiet-chip[aria-pressed="true"] {
+  border-color: var(--color-accent-bd);
+  background: var(--color-active-surface);
+  color: var(--color-accent-text);
+}
+
+.date-row {
+  margin-top: 12px;
+  padding-top: 12px;
+  border-top: 1px solid var(--color-rule);
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
-  gap: var(--space-xs) var(--space-sm);
-  flex-wrap: wrap;
-  margin-top: var(--space-sm);
-  padding-top: var(--space-sm);
-  border-top: 1px solid var(--color-well-rule);
-}
-.date-months {
-  display: flex;
-  align-items: center;
-  gap: var(--space-xs);
-  flex-wrap: wrap;
-}
-.date-range-group {
-  display: inline-flex;
-  align-items: center;
-  gap: var(--space-2xs);
-  flex-wrap: wrap;
-}
-.date-range-label {
-  font-size: var(--text-xs);
-  font-weight: 600;
-  color: var(--color-well-muted);
-  white-space: nowrap;
-  margin-right: 2px;
+  gap: 10px;
 }
 .date-input {
-  height: 36px;
-  padding: 0 var(--space-xs);
+  min-height: 32px;
+  padding: 4px 10px;
   border-radius: var(--radius-sm);
-  border: 1px solid var(--color-well-rule);
-  background: var(--color-well-card);
-  color: var(--color-well-ink);
-  font-size: var(--text-xs);
-  font-variant-numeric: tabular-nums;
+  border: 1px solid var(--glass-border-strong);
+  background: var(--color-paper);
+  color: var(--color-ink);
+  font-size: 0.78rem;
 }
-.date-input:hover { border-color: var(--color-well-ink); }
-.date-sep {
-  font-size: var(--text-xs);
-  color: var(--color-well-muted);
-  user-select: none;
-}
-.well-mode-bar {
-  display: flex;
-  align-items: center;
-  gap: var(--space-xs);
-  flex-wrap: wrap;
-  margin-top: var(--space-sm);
-  padding-top: var(--space-xs);
-  border-top: 1px solid var(--color-well-rule);
-  font-size: var(--text-xs);
-  color: var(--color-well-muted);
-}
-.mode-pill {
-  display: inline-flex;
-  align-items: center;
-  gap: var(--space-2xs);
-  padding: var(--space-2xs) var(--space-sm);
-  min-height: 30px;
-  border-radius: var(--radius-pill);
-  border: 1px solid var(--color-well-rule);
-  background: var(--color-well-card);
-  color: var(--color-well-ink-2);
-  font-size: var(--text-xs);
-  font-weight: 600;
-  transition: border-color var(--dur-micro) ease, color var(--dur-micro) ease;
-}
-.mode-pill:hover { border-color: var(--color-well-ink); color: var(--color-well-ink); }
-.mode-pill[aria-pressed="true"] {
-  border-color: var(--color-well-ink);
-  color: var(--color-well-ink);
-  background: var(--color-well-hover);
-}
-.mode-pill .mode-act {
-  color: var(--color-well-link);
-  font-weight: 600;
-}
-.mode-share {
-  margin-left: auto;
-}
-.mode-share.is-copied {
-  border-color: var(--color-well-ink);
-  background: var(--color-well-ink);
-  color: var(--color-well-card);
-}
-.active-filters-bar {
-  display: flex;
-  align-items: center;
-  gap: var(--space-xs);
-  flex-wrap: wrap;
-  margin-top: var(--space-xs);
-  font-size: var(--text-xs);
-  color: var(--color-well-muted);
-}
-.active-pill {
-  display: inline-flex;
-  align-items: center;
-  gap: var(--space-2xs);
-  padding: var(--space-2xs) var(--space-sm);
-  min-height: 28px;
-  border-radius: var(--radius-pill);
-  border: 1px solid var(--color-well-ink-2);
-  background: var(--color-well-hover);
-  color: var(--color-well-ink);
-  font-size: var(--text-xs);
-  font-weight: 600;
-}
-.active-pill:hover { background: var(--color-well-card); border-color: var(--color-well-ink); }
-
 .sub-panel {
-  margin-top: var(--space-sm);
-  padding: var(--space-md);
-  border-radius: var(--radius-inner);
-  background: var(--color-well-card);
-  border: 1px solid var(--color-well-rule);
+  margin-top: 12px;
+  padding: 14px;
+  border-radius: var(--radius-md);
+  background: var(--glass-surface-soft);
+  border: 1px solid var(--glass-border);
 }
 .more-grid {
   display: grid;
-  grid-template-columns: 1.4fr repeat(4, minmax(120px, 1fr)) auto;
-  gap: var(--space-sm);
-  align-items: end;
+  grid-template-columns: repeat(5, minmax(0, 1fr));
+  gap: 10px;
 }
 .field {
   display: flex;
   flex-direction: column;
-  gap: var(--space-2xs);
-  min-width: 0;
+  gap: 4px;
 }
-.field label {
-  font-size: var(--text-xs);
-  font-weight: 600;
-  color: var(--color-well-muted);
-}
+.field label { font-size: 0.74rem; color: var(--color-muted); font-weight: 600; }
 .field input,
 .field select {
-  width: 100%;
-  height: 36px;
-  padding: 0 var(--space-xs);
+  min-height: 34px;
+  padding: 5px 10px;
   border-radius: var(--radius-sm);
-  border: 1px solid var(--color-well-rule);
-  background: var(--color-well);
-  color: var(--color-well-ink);
-  font-size: var(--text-xs);
+  border: 1px solid var(--glass-border-strong);
+  background: var(--color-paper);
+  color: var(--color-ink);
+  font-size: 0.8rem;
 }
-
-.well-status {
-  display: flex;
-  align-items: baseline;
-  justify-content: space-between;
-  gap: var(--space-sm);
-  flex-wrap: wrap;
-  margin-block: var(--space-md) var(--space-xs);
-  font-size: var(--text-xs);
-  color: var(--color-well-muted);
-}
-
-.table-scroll { width: 100%; overflow-x: auto; -webkit-overflow-scrolling: touch; }
-.well-table { width: 100%; border-collapse: collapse; font-size: var(--text-sm); }
-.well-table th,
-.well-table td {
-  padding: var(--space-sm) var(--space-xs);
-  text-align: left;
-  vertical-align: middle;
-}
-.well-table th {
-  font-size: var(--text-xs);
-  font-weight: 600;
-  color: var(--color-well-muted);
-  border-bottom: 1.5px solid var(--color-well-ink);
+.mini-table { width: 100%; border-collapse: collapse; margin-top: 8px; font-size: 0.76rem; }
+.mini-table th, .mini-table td {
+  padding: 6px 8px;
+  border-bottom: 1px solid var(--color-rule);
+  text-align: right;
   white-space: nowrap;
 }
-.well-table td { border-bottom: 1px solid var(--color-well-rule); }
-.well-table tbody tr { transition: background-color 160ms ease; }
-.well-table tbody tr:last-child td { border-bottom: 0; }
-.well-table tbody tr:hover { background: var(--color-well-hover); }
-.well-table tbody tr.child-row { background: var(--color-well-child); }
-.well-table tbody tr.child-row:hover { background: var(--color-well-hover); }
-.well-table tbody tr.is-starred { background: var(--color-well-star-row); }
-.well-table tbody tr.is-starred:hover { background: oklch(83% 0.10 62 / 0.20); }
-.well-table tbody tr.child-row td:first-child { padding-left: var(--space-xl); }
-.well-table tbody tr.child-row .col-route .cell-main,
-.well-table tbody tr.child-row .col-airline .cell-main {
-  font-weight: 500;
-  color: var(--color-well-ink-2);
-}
-.child-branch {
-  color: var(--color-well-muted);
-  margin-right: 2px;
-  font-weight: 500;
-}
+.mini-table th:first-child, .mini-table td:first-child { text-align: left; }
 
-th button.sort-btn {
+.chart-stage { position: relative; margin-top: 10px; }
+.chart-svg { width: 100%; height: auto; display: block; overflow: visible; }
+.chart-svg .pt-marker {
+  transform-box: fill-box;
+  transform-origin: center;
+  transition: transform 140ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+.chart-svg .pt-marker:hover,
+.chart-svg .pt-marker:focus-visible,
+.chart-svg .pt-marker.is-active {
+  transform: scale(1.42);
+}
+.chart-legend {
   display: inline-flex;
-  align-items: center;
-  gap: var(--space-2xs);
-  border: 0;
-  background: transparent;
-  padding: 0;
-  color: inherit;
-  font-size: inherit;
-  font-weight: inherit;
-}
-th button.sort-btn:hover { color: var(--color-well-ink); }
-th button.sort-btn:active { transform: translateY(1px); }
-
-.nowrap { white-space: nowrap; }
-.well-table th.num-col,
-.well-table td.num-col { text-align: right; white-space: nowrap; }
-.offers-table td.col-price {
-  text-align: left;
-  white-space: normal;
-  min-width: 248px;
-}
-.offers-table td.col-price .price-head {
-  display: flex;
   flex-wrap: wrap;
   align-items: center;
-  gap: 4px 8px;
+  gap: 8px 14px;
 }
-.offers-table td.col-price .price-fig { white-space: nowrap; line-height: 1.15; }
-.offers-table td.col-price .cell-sub {
-  white-space: normal;
-  line-height: 1.4;
-}
-.airline-head {
-  display: flex;
-  flex-wrap: wrap;
+.legend-item {
+  display: inline-flex;
   align-items: center;
   gap: 6px;
 }
-.carrier-tag {
-  display: inline-flex;
-  align-items: center;
-  padding: 1px 6px;
-  border-radius: 5px;
-  border: 1px solid var(--color-well-rule);
-  background: var(--color-well-hover);
-  color: var(--color-well-muted);
-  font-size: 0.7rem;
-  font-weight: 600;
-  line-height: 1.3;
-  white-space: nowrap;
-}
-.carrier-tag.is-fsc {
-  color: var(--color-well-ink-2);
-}
-.g-pill {
-  display: inline-flex;
-  align-items: center;
-  padding: 2px 8px;
-  border-radius: var(--radius-pill);
-  border: 1px solid var(--color-well-good-bd);
-  background: var(--color-well-good-bg);
-  color: var(--color-well-good-ink);
-  font-size: 0.72rem;
-  font-weight: 700;
-  line-height: 1.3;
-  white-space: nowrap;
-}
-.g-pill.is-high {
-  border-color: var(--color-well-warn-bd);
-  background: var(--color-well-warn-bg);
-  color: var(--color-well-warn-ink);
-}
-
-.route-wrap { display: flex; align-items: flex-start; gap: var(--space-xs); min-width: 0; }
-.route-info { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2xs) var(--space-xs); min-width: 0; flex: 1; }
-.route-title { display: inline-flex; align-items: baseline; gap: var(--space-2xs); white-space: nowrap; }
-.star-btn {
-  width: 28px;
-  height: 28px;
-  border: 0;
-  border-radius: var(--radius-pill);
-  background: transparent;
-  color: var(--color-well-muted);
-  display: grid;
-  place-items: center;
-  padding: 0;
+.legend-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
   flex-shrink: 0;
 }
-.star-btn:hover { color: var(--color-well-ink); background: var(--color-well-hover); }
-.star-btn:active { transform: translateY(1px); }
-.star-btn[aria-pressed="true"] svg {
-  fill: var(--color-well-star);
-  stroke: var(--color-well-star-stroke);
-}
-
-.cell-main { font-weight: 600; color: var(--color-well-ink); }
-.cell-sub { font-size: var(--text-xs); color: var(--color-well-muted); margin-top: var(--space-2xs); }
-.pto-meta {
-  display: flex;
-  flex-direction: column;
-  align-items: flex-start;
-  gap: 1px;
-  line-height: 1.38;
-}
-.pto-dest-hol { white-space: nowrap; }
-
-.w-mark-s {
-  display: inline-block;
-  padding: 2px var(--space-xs);
-  border-radius: var(--radius-pill);
-  background: var(--color-paper);
-  color: var(--color-accent-2);
-  font-size: var(--text-xs);
-  font-weight: 700;
-  white-space: nowrap;
-  max-width: 100%;
-}
-.w-mark-outline {
-  display: inline-block;
-  padding: 2px var(--space-xs);
-  border-radius: var(--radius-pill);
-  border: 1px solid var(--color-well-ink);
-  color: var(--color-well-ink);
-  font-size: var(--text-xs);
-  font-weight: 600;
-  white-space: nowrap;
-  max-width: 100%;
-}
-.w-mark-evening {
-  display: inline-block;
-  margin-left: 4px;
-  padding: 1px 6px;
-  border-radius: var(--radius-pill);
-  border: 1px solid oklch(68% 0.12 65);
-  background: oklch(93% 0.05 70);
-  color: #92400e;
-  font-size: 0.7rem;
-  font-weight: 700;
-  white-space: nowrap;
-}
-.cell-bag-note {
-  color: var(--color-well-ink-2);
-}
-.cell-bare-note {
-  margin-top: 2px;
-}
-
-.price-fig {
-  font-size: var(--text-lg);
-  font-weight: 700;
-  color: var(--color-well-ink);
-  font-variant-numeric: tabular-nums;
-}
-.price-strike {
-  font-size: var(--text-xs);
-  color: var(--color-well-muted);
-  text-decoration: line-through;
-  margin-right: var(--space-xs);
-}
-.save-strong {
-  font-size: var(--text-xs);
-  font-weight: 700;
-  color: var(--color-well-link);
-  white-space: nowrap;
-}
-
-.expand-btn {
-  border: 0;
-  background: transparent;
-  padding: 0;
-  margin-top: var(--space-2xs);
-  color: var(--color-well-link);
-  font-size: var(--text-xs);
-  font-weight: 600;
-  text-decoration: underline;
-}
-.expand-btn:active { transform: translateY(1px); }
-
-.w-link {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  width: 100%;
-  padding: 6px 14px;
-  min-height: 34px;
-  min-width: 108px;
-  border-radius: var(--radius-sm);
-  border: 1px solid var(--color-well-btn-bd);
-  background: var(--color-well-card);
-  color: var(--color-well-link);
-  font-size: var(--text-xs);
-  font-weight: 700;
-  text-decoration: none;
-  white-space: nowrap;
-  transition: background-color var(--dur-micro) ease, border-color var(--dur-micro) ease, color var(--dur-micro) ease;
-}
-.w-link:hover {
-  background: var(--color-well-btn-hover);
-  border-color: var(--color-well-link);
-  color: var(--color-well-link-hover);
-  text-decoration: none;
-}
-.w-link:active { transform: translateY(1px); }
-
-.action-stack {
-  display: inline-flex;
-  flex-direction: column;
-  align-items: center;
-  gap: 5px;
-}
-.compare-links {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  gap: 6px;
-  flex-wrap: nowrap;
-}
-.compare-sep {
-  font-size: var(--text-xs);
-  color: var(--color-well-rule);
-  user-select: none;
-}
-.w-sub-link {
-  font-size: var(--text-xs);
-  font-weight: 500;
-  color: var(--color-well-muted);
-  text-decoration: none;
-  white-space: nowrap;
-  transition: color var(--dur-micro) ease;
-}
-.w-sub-link:hover { color: var(--color-well-ink); text-decoration: underline; }
-.w-sub-link:active { transform: translateY(1px); }
-
-/* Chart inside Disclosure */
-.chart-stage { position: relative; width: 100%; overflow-x: auto; margin-top: var(--space-sm); }
-.chart-svg { width: 100%; min-width: 660px; height: auto; }
+.legend-dot.is-lcc { background: var(--trend-lcc); }
+.legend-dot.is-fsc { background: var(--trend-fsc); border-radius: 2px; }
 .chart-tooltip {
   position: absolute;
-  top: 0;
   left: 0;
+  top: 0;
   pointer-events: none;
+  padding: 8px 12px;
+  border-radius: var(--radius-sm);
+  background: var(--color-card);
+  backdrop-filter: var(--float-blur);
+  -webkit-backdrop-filter: var(--float-blur);
+  border: 1px solid var(--color-accent-bd);
+  color: var(--color-ink);
+  font-size: 0.75rem;
+  max-width: calc(100% - 16px);
+  box-shadow: var(--glass-highlight), var(--shadow-glass);
+  opacity: 0;
+  visibility: hidden;
+  transform: translate3d(0, 0, 0);
+  transition: opacity 140ms ease, visibility 0s linear 140ms;
+  z-index: 10;
+}
+.chart-tooltip.visible {
+  opacity: 1;
+  visibility: visible;
+  transition: opacity 140ms ease, visibility 0s linear 0s;
+}
+.chart-tooltip.visible.is-sliding {
+  transition: opacity 140ms ease, transform 150ms cubic-bezier(0.22, 1, 0.36, 1), visibility 0s linear 0s;
+}
+
+#active-filters-bar {
+  transition: none;
+}
+.active-bar-inner {
+  margin-top: 12px;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+@keyframes pillPop {
+  from { opacity: 0; transform: scale(0.95); }
+  to { opacity: 1; transform: scale(1); }
+}
+.active-pill {
+  padding: 4px 12px;
+  border-radius: var(--radius-pill);
+  border: 1px solid var(--color-accent-bd);
+  background: var(--color-accent-soft);
+  color: var(--color-accent-text);
+  font-size: 0.74rem;
+  font-weight: 600;
+  transition: transform 90ms ease;
+}
+.active-pill.is-new {
+  animation: pillPop 140ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+/* 雙欄清單 + Sticky 活頁 */
+.folio-split {
+  display: grid;
+  grid-template-columns: minmax(0, 1.45fr) minmax(290px, 0.75fr);
+  gap: 24px;
+  align-items: start;
+}
+.index-panel {
+  position: relative;
+  z-index: 1;
+  background: var(--panel-surface);
+  border: 1px solid var(--glass-border);
+  border-radius: var(--radius-lg);
+  padding: 18px 20px;
+  color: var(--color-ink);
+  box-shadow: var(--glass-highlight), var(--shadow-glass);
+}
+#index-list {
+  contain: layout style;
+}
+.status-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding-bottom: 12px;
+  border-bottom: 1px solid var(--color-rule-strong);
+  font-size: 0.8rem;
+  color: var(--color-ink-2);
+}
+.status-controls {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+.sort-select {
+  min-height: 32px;
+  padding: 4px 10px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--glass-border-strong);
   background: var(--color-paper);
   color: var(--color-ink);
-  border: 1px solid var(--glass-border);
-  border-radius: var(--radius-sm);
-  padding: var(--space-xs) var(--space-sm);
-  font-size: var(--text-xs);
-  min-width: 196px;
-  z-index: var(--z-tooltip);
-  box-shadow: 0 16px 32px -14px oklch(5% 0.02 268 / 0.75);
-  opacity: 0;
-  visibility: hidden;
-  transition: opacity var(--dur-micro) ease;
+  font-size: 0.78rem;
 }
-.chart-tooltip.visible { opacity: 1; visibility: visible; }
-.chart-tip-price { color: var(--color-accent-2); font-weight: 700; font-size: var(--text-md); }
 
-.back-to-top {
-  position: fixed;
-  right: 24px;
-  bottom: 24px;
-  z-index: 500;
-  display: inline-flex;
+@keyframes listBatchFade {
+  from { opacity: 0.78; }
+  to { opacity: 1; }
+}
+#index-list.is-batch-refresh {
+  animation: listBatchFade 130ms ease-out;
+}
+.index-row {
+  position: relative;
+  display: grid;
+  grid-template-columns: 30px minmax(0, 1.25fr) minmax(0, 1fr) 122px;
+  gap: 12px;
+  align-items: center;
+  padding: 14px 12px;
+  border-bottom: 1px solid var(--color-rule);
+  cursor: pointer;
+  contain: layout style;
+  content-visibility: auto;
+  contain-intrinsic-size: auto 74px;
+  transition: background-color var(--dur-fast) ease;
+}
+.index-row::before {
+  content: "";
+  position: absolute;
+  left: 0;
+  top: 0;
+  bottom: 0;
+  width: 3px;
+  background: var(--color-accent);
+  opacity: 0;
+  transition: opacity var(--dur-fast) ease;
+}
+.index-row:focus-visible { outline-offset: -2px; }
+.index-row.is-group-expanded {
+  background: var(--glass-surface-strong);
+  border-radius: var(--radius-md);
+  border-bottom-color: transparent;
+  box-shadow: inset 0 0 0 1px var(--color-rule-strong);
+  overflow: hidden;
+  scroll-margin-top: 12px;
+}
+.index-row.is-group-expanded.is-focused {
+  box-shadow: inset 0 0 0 1px var(--color-accent-bd);
+}
+.group-children-tray {
+  margin: 4px 0 12px 24px;
+  border: 1px solid var(--color-rule-strong);
+  border-radius: var(--radius-md);
+  background: var(--glass-surface-soft);
+  overflow: hidden;
+}
+.group-children-tray .index-row.is-child {
+  background: transparent;
+  padding: 8px 12px;
+  content-visibility: auto;
+  contain-intrinsic-size: auto 58px;
+}
+.group-children-tray .index-row.is-child:hover,
+.group-children-tray .index-row.is-child.is-focused {
+  background: var(--glass-surface-strong);
+}
+.group-children-tray .index-row.is-child.is-focused {
+  box-shadow: inset 0 0 0 1px var(--color-accent-bd);
+}
+.group-children-tray .index-row.is-child:last-of-type {
+  border-bottom: 0;
+}
+.index-row.is-child .row-route .row-title {
+  font-size: 0.88rem;
+  font-weight: 600;
+  color: var(--color-ink-2);
+}
+.child-branch {
+  color: var(--color-muted);
+  font-weight: 400;
+}
+.index-row.is-child .row-price-num {
+  font-size: 1.02rem;
+}
+.group-collapse-foot {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  width: 100%;
+  min-height: 36px;
+  padding: 8px 12px;
+  border: 0;
+  border-top: 1px solid var(--color-rule);
+  background: var(--glass-surface);
+  color: var(--color-accent-text);
+  font-size: 0.76rem;
+  font-weight: 600;
+  transition: background-color var(--dur-fast) ease, color var(--dur-fast) ease;
+}
+.group-collapse-foot:hover {
+  background: var(--color-accent-soft);
+  color: var(--color-ink);
+}
+.group-children-tray .index-row.is-child:focus-visible,
+.group-collapse-foot:focus-visible {
+  outline-offset: -2px;
+}
+.index-row:hover,
+.index-row.is-focused {
+  background: var(--glass-surface-strong);
+}
+.index-row.is-focused::before {
+  opacity: 1;
+}
+.row-star {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+.row-title {
+  font-weight: 700;
+  color: var(--color-ink);
+  display: flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: 6px;
-  padding: 10px 16px;
-  min-height: 38px;
-  border-radius: var(--radius-pill);
-  border: 1px solid var(--glass-border);
-  background: var(--glass);
-  backdrop-filter: blur(18px);
-  -webkit-backdrop-filter: blur(18px);
-  color: var(--color-ink);
-  font-size: var(--text-xs);
-  font-weight: 600;
-  box-shadow: 0 18px 36px -14px oklch(5% 0.02 268 / 0.8);
-  opacity: 0;
-  visibility: hidden;
-  pointer-events: none;
-  transition: border-color var(--dur-micro) ease, color var(--dur-micro) ease;
 }
-.back-to-top:hover { border-color: var(--color-accent-2); color: var(--color-accent-2); }
-.back-to-top:active { transform: translateY(1px); }
-.back-to-top.is-visible { pointer-events: auto; }
+.row-sub {
+  margin-top: 3px;
+  font-size: 0.76rem;
+  color: var(--color-muted);
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+.slot-tag {
+  display: inline-flex;
+  align-items: center;
+  white-space: nowrap;
+  padding: 1px 6px;
+  border-radius: 4px;
+  background: var(--glass-surface-soft);
+  border: 1px solid var(--glass-border);
+  color: var(--color-ink-2);
+  font-size: 0.72rem;
+  font-weight: 500;
+}
+.slot-tag.is-redeye {
+  background: var(--color-amber-soft);
+  border-color: var(--color-amber-bd);
+  color: var(--color-amber-ink);
+  font-weight: 600;
+}
+.slot-tag.is-early-land {
+  padding: 0;
+  background: var(--color-early-soft);
+  border-color: var(--color-early-bd);
+  color: var(--color-early-text);
+}
+.slot-tag.is-late-ret {
+  background: var(--color-celadon-soft);
+  border-color: var(--color-celadon-bd);
+  color: var(--color-celadon);
+  font-weight: 600;
+}
+.row-price {
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+}
+.row-price-num {
+  font-family: var(--font-body);
+  font-size: 1.16rem;
+  font-weight: 700;
+  line-height: 1.1;
+  font-variant-numeric: tabular-nums;
+  letter-spacing: -0.02em;
+  color: var(--color-ink);
+}
+.index-row.is-tier-s .row-price-num {
+  color: var(--color-accent-text);
+}
+.row-price-sub {
+  margin-top: 3px;
+  font-size: 0.72rem;
+  color: var(--color-muted);
+  font-weight: 500;
+  white-space: nowrap;
+}
+.expand-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 4px 8px;
+  border-radius: var(--radius-pill);
+  border: 1px solid var(--glass-border-strong);
+  background: var(--glass-surface-soft);
+  color: var(--color-ink-2);
+  font-size: 0.72rem;
+  font-weight: 600;
+  line-height: 1.3;
+  white-space: nowrap;
+  transition: border-color var(--dur-fast) ease, background-color var(--dur-fast) ease, color var(--dur-fast) ease, transform 90ms ease;
+}
+.expand-btn:hover { border-color: var(--color-accent-bd); color: var(--color-accent-text); }
+.expand-btn[aria-expanded="true"] {
+  border-color: var(--color-accent-bd);
+  background: var(--color-active-surface);
+  color: var(--color-accent-text);
+  font-weight: 700;
+}
+.expand-chevron {
+  transition: transform 200ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+.expand-btn[aria-expanded="true"] .expand-chevron {
+  transform: rotate(180deg);
+}
 
-.pager {
+/* 右側 Sticky 活頁預覽與回程選項 */
+.folio-rail {
+  position: sticky;
+  top: 18px;
+  max-height: calc(100vh - 36px);
+  max-height: calc(100dvh - 36px);
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  min-height: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  scrollbar-width: thin;
+  scrollbar-color: var(--scrollbar-thumb) transparent;
+}
+.folio-preview,
+.folio-returns {
+  background: var(--panel-surface);
+  border: 1px solid var(--glass-border);
+  border-radius: var(--radius-lg);
+  overflow: hidden;
+  contain: layout style;
+  color: var(--color-ink);
+  box-shadow: var(--glass-highlight), var(--shadow-glass);
+}
+.folio-preview {
+  flex: 0 0 auto;
+}
+.folio-photo-wrap {
+  position: relative;
+  height: 132px;
+  background: var(--color-paper);
+  overflow: hidden;
+}
+.folio-photo {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  opacity: 0;
+  transform: scale(1.03);
+  transition: opacity 260ms ease, transform 320ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+.folio-photo.is-active {
+  opacity: 1;
+  transform: scale(1);
+}
+.folio-photo-caption {
+  position: absolute;
+  left: 14px;
+  right: 14px;
+  bottom: 12px;
+  color: var(--photo-ink);
+  z-index: 2;
+}
+.folio-cap-en { font-size: 0.74rem; color: var(--photo-ink-2); }
+.folio-cap-city { font-family: var(--font-display); font-size: 1.55rem; font-weight: 700; }
+.folio-photo-scrim {
+  position: absolute;
+  inset: 0;
+  z-index: 1;
+  background: var(--scrim-accordion);
+}
+.folio-body {
+  padding: 14px 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.folio-row {
+  display: flex;
+  justify-content: space-between;
+  align-items: baseline;
+  gap: 10px;
+  font-size: 0.8rem;
+  padding-bottom: 8px;
+  border-bottom: 1px solid var(--color-rule);
+  border-radius: 4px;
+}
+.folio-row > span:first-child {
+  flex-shrink: 0;
+  white-space: nowrap;
+}
+.folio-row > strong {
+  text-align: right;
+  min-width: 0;
+}
+.folio-price-em {
+  display: inline-block;
+  padding: 1px 6px;
+  margin-right: -6px;
+  border-radius: 6px;
+  font-family: var(--font-body);
+  font-size: 1.08rem;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+  letter-spacing: -0.02em;
+  color: var(--color-accent-text);
+}
+.folio-note {
+  padding: 10px 12px;
+  border-radius: var(--radius-sm);
+  background: var(--glass-surface-strong);
+  border: 1px solid var(--glass-border);
+  border-left-width: 3px;
+  font-size: 0.76rem;
+  color: var(--color-ink);
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+.folio-note-title {
+  font-weight: 700;
+  font-size: 0.78rem;
+}
+.folio-note-text {
+  color: var(--color-ink-2);
+  line-height: 1.5;
+}
+.folio-note.is-breakthrough {
+  background-color: var(--glass-surface-strong);
+  background-image: linear-gradient(var(--color-celadon-soft), var(--color-celadon-soft));
+  border-color: var(--color-celadon-bd);
+  border-left-color: var(--color-celadon);
+}
+.folio-note.is-breakthrough .folio-note-title { color: var(--color-celadon); }
+.folio-note.is-low {
+  background-color: var(--glass-surface-strong);
+  background-image: linear-gradient(var(--color-accent-soft), var(--color-accent-soft));
+  border-color: var(--color-accent-bd);
+  border-left-color: var(--color-accent);
+}
+.folio-note.is-low .folio-note-title { color: var(--color-accent-text); }
+.folio-note.is-high {
+  background-color: var(--glass-surface-strong);
+  background-image: linear-gradient(var(--color-amber-soft), var(--color-amber-soft));
+  border-color: var(--color-amber-ink);
+  border-left-color: var(--color-amber-ink);
+}
+.folio-note.is-high .folio-note-title { color: var(--color-amber-ink); }
+.folio-foot {
+  margin-top: 4px;
+  padding-top: 10px;
+  border-top: 1px solid var(--color-rule);
+  display: grid;
+  grid-template-columns: minmax(0, 1.32fr) minmax(0, 1.02fr) minmax(0, 0.84fr);
+  gap: 6px;
+}
+.folio-cta {
+  width: 100%;
+  min-width: 0;
+  min-height: 34px;
+  padding: 4px 4px;
+  font-size: 0.72rem;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.folio-returns {
+  flex: 1 1 auto;
+  min-height: 0;
+  padding: 14px 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  overflow: hidden;
+}
+.folio-returns:has(.ret-list) {
+  min-height: 210px;
+}
+.ret-head {
+  flex: 0 0 auto;
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: var(--space-sm);
-  flex-wrap: wrap;
-  margin-top: var(--space-md);
+  gap: 8px;
 }
-.pager-btns { display: flex; gap: var(--space-xs); }
-.pager-btn {
-  padding: var(--space-xs) var(--space-sm);
-  min-height: 36px;
+.ret-title {
+  font-size: 1.08rem;
+  color: var(--color-ink);
+}
+.ret-route-tag {
+  padding: 2px 8px;
   border-radius: var(--radius-pill);
-  border: 1px solid var(--color-well-rule);
-  background: var(--color-well-card);
-  color: var(--color-well-ink);
-  font-size: var(--text-xs);
+  border: 1px solid var(--glass-border);
+  background: var(--glass-surface-soft);
+  color: var(--color-ink-2);
+  font-size: 0.72rem;
   font-weight: 600;
+  white-space: nowrap;
 }
-.pager-btn:hover:not(:disabled) { border-color: var(--color-well-ink); }
-.pager-btn:active:not(:disabled) { transform: translateY(1px); }
-.pager-btn:disabled { opacity: 0.4; cursor: not-allowed; }
+.ret-sub {
+  flex: 0 0 auto;
+  font-size: 0.74rem;
+  color: var(--color-muted);
+}
+.ret-list {
+  flex: 1 1 auto;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  overflow-y: auto;
+  padding-right: 4px;
+  scrollbar-width: thin;
+  scrollbar-color: var(--scrollbar-thumb) transparent;
+}
+/* 矮視口桌機改由 .folio-rail 單一捲軸統一瀏覽，避免內外雙捲軸卡住 */
+@media (max-height: 820px) and (min-width: 1025px) {
+  .folio-returns,
+  .folio-returns:has(.ret-list) {
+    flex: 0 0 auto;
+    min-height: 0;
+    overflow: visible;
+  }
+  .ret-list {
+    overflow-y: visible;
+    padding-right: 0;
+  }
+}
+.ret-option {
+  width: 100%;
+  text-align: left;
+  padding: 10px 12px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--glass-border);
+  background: var(--glass-surface-soft);
+  color: var(--color-ink);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  transition: background-color var(--dur-fast) ease, border-color var(--dur-fast) ease;
+}
+.ret-option:hover {
+  background: var(--glass-surface-strong);
+  border-color: var(--glass-border-strong);
+}
+.ret-option[aria-pressed="true"] {
+  background: var(--color-active-surface);
+  border-color: var(--color-accent-bd);
+}
+.ret-opt-main {
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.ret-opt-time {
+  font-size: 0.84rem;
+  font-weight: 700;
+  color: var(--color-ink);
+  font-variant-numeric: tabular-nums;
+}
+.ret-opt-meta {
+  font-size: 0.72rem;
+  color: var(--color-muted);
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+.ret-opt-price {
+  flex-shrink: 0;
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 2px;
+}
+.ret-opt-delta {
+  font-size: 0.72rem;
+  font-weight: 600;
+  color: var(--color-muted);
+}
+.ret-opt-delta.is-base {
+  color: var(--color-celadon);
+}
+.ret-opt-total {
+  font-family: var(--font-body);
+  font-size: 0.98rem;
+  font-weight: 700;
+  line-height: 1.1;
+  font-variant-numeric: tabular-nums;
+  letter-spacing: -0.02em;
+  color: var(--color-accent-text);
+}
 
-.empty-state {
-  padding: var(--space-xl) var(--space-md);
+html.sheet-locked,
+body.sheet-locked {
+  overflow: hidden;
+}
+.sheet-body {
+  display: contents;
+}
+.mobile-cue,
+.sheet-bar,
+.sheet-backdrop {
+  display: none;
+}
+
+.empty-box {
+  padding: 36px 16px;
   text-align: center;
-  color: var(--color-well-muted);
-  font-size: var(--text-sm);
+  color: var(--color-ink-2);
   display: flex;
   flex-direction: column;
   align-items: center;
-  gap: var(--space-sm);
-}
-.empty-msg {
-  max-width: 52ch;
-  color: var(--color-well-ink-2);
-  line-height: 1.6;
+  gap: 14px;
 }
 .empty-actions {
   display: flex;
   flex-wrap: wrap;
   justify-content: center;
-  gap: var(--space-xs);
+  gap: 8px;
 }
-.empty-btn-primary {
-  padding: var(--space-xs) var(--space-md);
-  min-height: 36px;
-  border-radius: var(--radius-pill);
-  border: 1px solid var(--color-well-ink);
-  background: var(--color-well-ink);
-  color: var(--color-well-card);
-  font-size: var(--text-xs);
-  font-weight: 700;
-  white-space: nowrap;
-  transition: opacity var(--dur-micro) ease;
-}
-.empty-btn-primary:hover { opacity: 0.88; }
-.empty-btn-primary:active { transform: translateY(1px); }
-
-details.threshold-drawer {
-  margin-top: var(--space-sm);
-  padding-top: var(--space-sm);
-  border-top: 1px solid var(--color-well-rule);
-}
-details.threshold-drawer summary {
-  font-size: var(--text-xs);
-  font-weight: 600;
-  color: var(--color-well-muted);
-}
-details.threshold-drawer .table-scroll { overflow-x: auto; }
-
-.credits {
-  margin-top: var(--space-lg);
-  font-size: var(--text-xs);
+.pager {
+  margin-top: 14px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  font-size: 0.78rem;
   color: var(--color-muted);
 }
+.pager-btns { display: flex; gap: 8px; }
 
-.mobile-sort-wrap {
-  display: none;
-  align-items: center;
-  gap: 6px;
-  font-size: var(--text-xs);
-  color: var(--color-well-muted);
+.credits {
+  position: relative;
+  z-index: 1;
+  margin-top: 26px;
+  padding: 12px 16px;
+  border-radius: var(--radius-md);
+  background: var(--panel-surface);
+  border: 1px solid var(--glass-border);
+  box-shadow: var(--glass-highlight);
+  font-size: 0.76rem;
+  color: var(--color-ink-2);
+  line-height: 1.6;
 }
-.mobile-sort-wrap select {
-  padding: 5px 10px;
-  border-radius: var(--radius-inner);
-  border: 1px solid var(--color-well-rule);
-  background: var(--color-well-card);
-  color: var(--color-well-ink);
-  font-size: var(--text-xs);
-}
-.dc-card.img-err {
-  background: linear-gradient(155deg, oklch(26% 0.04 268), oklch(19% 0.03 240));
-}
-.dc-card.img-err img { display: none; }
+.credits a { color: var(--color-ink); }
 
-@media (max-width: 64rem) {
-  :root { --gutter: 20px; }
-  .hero-split { grid-template-columns: 1fr; }
-  .strip-nav.prev { left: 6px; }
-  .strip-nav.next { right: 6px; }
-  .dc-card { flex: 0 0 148px; }
-  .more-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
-  .offers-table th,
-  .offers-table td { padding: var(--space-sm) var(--space-2xs); }
-  .offers-table td.col-dates { white-space: normal; }
-  .offers-table td.col-price { min-width: 204px; }
-  .compare-links { gap: 5px; }
+.toast {
+  position: fixed;
+  bottom: calc(24px + env(safe-area-inset-bottom, 0px));
+  left: 50%;
+  transform: translateX(-50%) translateY(16px);
+  padding: 8px 16px;
+  border-radius: var(--radius-pill);
+  background: var(--color-accent);
+  color: var(--color-accent-ink);
+  font-size: 0.8rem;
+  font-weight: 700;
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity var(--dur-fast) ease, transform var(--dur-fast) ease;
+  z-index: 95;
 }
-@media (max-width: 52rem) {
-  .mobile-sort-wrap { display: inline-flex; }
-  .w-chip, .seg-btn, .mode-pill, .pager-btn, .empty-btn-primary, .date-input { min-height: 44px; }
-  .active-pill, .expand-btn { min-height: 36px; }
-  .star-btn { width: 40px; height: 40px; margin: -6px 0 -6px -8px; }
-  .w-link { width: auto; min-height: 44px; padding: 8px 16px; }
-  .w-sub-link { display: inline-flex; align-items: center; min-height: 44px; padding-inline: var(--space-2xs); }
-  .compare-links { gap: var(--space-xs); }
-  .offers-table thead { display: none; }
-  .offers-table tbody { display: flex; flex-direction: column; gap: var(--space-xs); }
-  .offers-table tbody tr {
-    display: grid;
-    grid-template-columns: minmax(0, 1fr) auto;
-    gap: var(--space-xs) var(--space-sm);
-    padding: var(--space-sm);
-    border: 1px solid var(--color-well-rule);
-    border-radius: var(--radius-inner);
-    background: var(--color-well-card);
+.toast.is-visible { opacity: 1; transform: translateX(-50%) translateY(0); }
+.back-top {
+  position: fixed;
+  right: 20px;
+  bottom: calc(20px + env(safe-area-inset-bottom, 0px));
+  padding: 8px 16px;
+  border-radius: var(--radius-pill);
+  border: 1px solid var(--glass-border-strong);
+  background: var(--glass-surface-strong);
+  backdrop-filter: var(--float-blur);
+  -webkit-backdrop-filter: var(--float-blur);
+  color: var(--color-ink);
+  font-size: 0.78rem;
+  font-weight: 600;
+  transition: opacity var(--dur-fast) ease, transform var(--dur-fast) ease, border-color var(--dur-fast) ease, color var(--dur-fast) ease, visibility 0s linear var(--dur-fast);
+  z-index: 45;
+}
+.back-top:hover { border-color: var(--color-accent-bd); color: var(--color-accent-text); }
+.js .back-top {
+  opacity: 0;
+  visibility: hidden;
+  pointer-events: none;
+  transform: translateY(10px);
+}
+.js .back-top.is-visible {
+  opacity: 1;
+  visibility: visible;
+  pointer-events: auto;
+  transform: translateY(0);
+  transition: opacity var(--dur-fast) ease, transform var(--dur-fast) ease, border-color var(--dur-fast) ease, color var(--dur-fast) ease, visibility 0s linear 0s;
+}
+.js body.sheet-locked .back-top.is-visible,
+body.sheet-locked .back-top { opacity: 0; visibility: hidden; pointer-events: none; }
+
+@media (max-width: 1220px) {
+  .accordion-rail {
+    height: auto;
+    overflow-x: auto;
+    scroll-snap-type: x mandatory;
+    overscroll-behavior-x: contain;
+    -webkit-overflow-scrolling: touch;
+    padding-bottom: 8px;
   }
-  .offers-table tbody tr.child-row { margin-left: var(--space-md); }
-  .offers-table tbody tr td { padding: 0; border-bottom: 0; white-space: normal; min-width: 0; }
-  .offers-table tbody tr.child-row td:first-child { padding-left: 0; }
-  .offers-table tbody tr td.col-route { grid-column: 1 / 2; grid-row: 1 / 2; min-width: 0; }
-  .offers-table tbody tr td.col-price { grid-column: 2 / 3; grid-row: 1 / 3; align-self: start; text-align: right; min-width: 0; padding-left: var(--space-xs); }
-  .offers-table tbody tr td.col-price .price-head { flex-direction: column; align-items: flex-end; gap: 4px; }
-  .offers-table tbody tr td.col-price .cell-sub { white-space: normal; max-width: 210px; margin-left: auto; line-height: 1.4; }
-  .offers-table tbody tr td.col-airline { grid-column: 1 / 2; min-width: 0; }
-  .offers-table tbody tr td.col-dates { grid-column: 1 / -1; }
-  .offers-table tbody tr td.col-pto { grid-column: 1 / -1; }
-  .offers-table tbody tr td.col-pto .pto-meta { flex-direction: row; flex-wrap: wrap; gap: 0 4px; }
-  .offers-table tbody tr td.col-actions {
-    grid-column: 1 / -1;
-    padding-top: var(--space-xs);
-    border-top: 1px solid var(--color-well-rule);
+  .acc-panel,
+  .acc-panel.is-open {
+    flex: 0 0 272px;
+    height: 250px;
+    scroll-snap-align: start;
   }
-  .offers-table tbody tr td.col-actions .action-stack {
-    display: flex;
+  .acc-img,
+  .acc-panel.is-open .acc-img {
+    transform: none;
+    opacity: 0.94;
+  }
+  .acc-collapsed,
+  .js .acc-panel:not(.is-open) .acc-collapsed,
+  .js .acc-panel.is-open .acc-collapsed {
+    display: none;
+    opacity: 0;
+  }
+  .acc-body,
+  .js .acc-panel:not(.is-open) .acc-body {
     width: 100%;
-    flex-direction: row;
-    flex-wrap: wrap;
-    align-items: center;
-    justify-content: space-between;
-    gap: var(--space-xs);
+    min-width: 0;
+    opacity: 1;
+    transform: none;
   }
 }
-@media (max-width: 40rem) {
-  :root { --gutter: 16px; }
-  .dc-card { flex: 0 0 132px; }
-  .city-strip-wrap::before, .city-strip-wrap::after { width: 24px; }
-  .strip-nav { display: none !important; }
-  .more-grid { grid-template-columns: 1fr; }
-  .date-range-group { width: 100%; }
-  .date-input { flex: 1; min-width: 132px; }
-  .route-title { flex-wrap: wrap; white-space: normal; }
-  .route-title .cell-main { white-space: nowrap; }
-  .offers-table tbody tr td.col-price .g-pill { white-space: normal; text-align: right; max-width: min(172px, 46vw); }
-  .offers-table tbody tr td.col-price .cell-sub { max-width: min(172px, 46vw); }
-  .offers-table tbody tr td.col-pto .pto-dest-hol { white-space: normal; }
-  .offers-table tbody tr td.col-actions .w-link { min-width: 96px; padding: 8px 12px; }
-  .offers-table tbody tr td.col-actions .compare-links { gap: 4px; }
-  .glass-toggle, .c-tab, .btn-primary, .btn-glass-outline { min-height: 44px; }
-  .gr-star-btn { width: 38px; height: 38px; margin: -6px 0 -6px -8px; }
-  .gr-sub-link { display: inline-flex; align-items: center; min-height: 40px; padding-inline: var(--space-2xs); }
-  .glass-panel { padding: var(--space-md); }
-  .glass-row { grid-template-columns: minmax(0, 1fr) auto; gap: var(--space-sm); }
-  .glass-row .gr-bag-note { max-width: 140px; margin-left: auto; }
-  .glass-row .gr-actions {
-    grid-column: 1 / -1;
-    flex-direction: row;
+@media (max-width: 1024px) {
+  /* 行動版關閉浮層 backdrop-filter 並拉高暗色面板不透明度，杜絕背景光斑透字 */
+  :root:not([data-theme="light"]) {
+    --glass-surface: oklch(16.5% 0.005 260 / 0.96);
+    --glass-surface-strong: oklch(21.5% 0.006 260 / 0.98);
+    --glass-surface-soft: oklch(14% 0.005 260 / 0.94);
+    --panel-surface: var(--glass-surface);
+  }
+  .ambient-backdrop {
+    bottom: auto;
+    height: 120vh;
+    height: 100lvh;
+  }
+  .help-body,
+  .back-top,
+  .chart-tooltip {
+    backdrop-filter: none;
+    -webkit-backdrop-filter: none;
+  }
+  .folio-split { grid-template-columns: minmax(0, 1fr); }
+  .more-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .mobile-cue {
+    display: inline-flex;
+    margin-left: auto;
+    color: var(--color-accent-text);
+    font-weight: 600;
+  }
+  .sheet-backdrop {
+    display: block;
+    position: fixed;
+    inset: 0;
+    z-index: 55;
+    background: var(--sheet-veil);
+    overscroll-behavior: none;
+    touch-action: none;
+    transition: opacity 210ms cubic-bezier(0.4, 0, 1, 1);
+  }
+  .js .sheet-backdrop {
+    opacity: 0;
+    pointer-events: none;
+  }
+  .js .sheet-backdrop.is-open {
+    opacity: 1;
+    pointer-events: auto;
+    transition: opacity 280ms cubic-bezier(0.22, 1, 0.36, 1);
+  }
+  .sheet-bar {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 8px;
+    position: static;
+    flex: 0 0 auto;
+    width: 100%;
+    padding: 10px 16px;
+    background: var(--color-paper-2);
+    border-bottom: 1px solid var(--color-rule);
+    touch-action: none;
+  }
+  .sheet-handle {
+    width: 36px;
+    height: 4px;
+    border-radius: var(--radius-pill);
+    background: var(--glass-border-strong);
+  }
+  .sheet-bar-row {
+    width: 100%;
+    display: flex;
     align-items: center;
     justify-content: space-between;
+    gap: 12px;
   }
-  .bone-well { padding: var(--space-md); padding-bottom: 58px; }
-  .mode-share { margin-left: 0; }
-  .back-to-top { right: 14px; bottom: 14px; padding: 8px 12px; }
+  .sheet-bar-title {
+    font-size: 0.88rem;
+    font-weight: 700;
+    color: var(--color-ink);
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .sheet-close {
+    min-height: 30px;
+    padding: 4px 12px;
+    border-radius: var(--radius-pill);
+    border: 1px solid var(--glass-border-strong);
+    background: var(--glass-surface-strong);
+    color: var(--color-ink);
+    font-size: 0.76rem;
+    font-weight: 600;
+    white-space: nowrap;
+    transition: border-color var(--dur-fast) ease, color var(--dur-fast) ease, transform 90ms ease;
+  }
+  .sheet-close:hover {
+    border-color: var(--color-accent-bd);
+    color: var(--color-accent-text);
+  }
+  .folio-rail {
+    position: fixed;
+    left: 0;
+    right: 0;
+    bottom: 0;
+    top: auto;
+    z-index: 60;
+    max-height: 84vh;
+    max-height: 84svh;
+    overflow: hidden;
+    padding: 0;
+    gap: 0;
+    background: var(--color-paper-2);
+    border-top: 1px solid var(--glass-border-strong);
+    border-radius: var(--radius-lg) var(--radius-lg) 0 0;
+    box-shadow: var(--shadow-glass);
+  }
+  .js .folio-rail {
+    transform: translateY(105%);
+    pointer-events: none;
+    transition: transform 210ms cubic-bezier(0.4, 0, 1, 1);
+  }
+  .js .folio-rail.is-sheet-open {
+    transform: translateY(0);
+    pointer-events: auto;
+    transition: transform 280ms cubic-bezier(0.22, 1, 0.36, 1);
+  }
+  .sheet-body {
+    display: flex;
+    flex-direction: column;
+    flex: 1 1 auto;
+    min-height: 0;
+    gap: 12px;
+    padding: 12px 12px calc(24px + env(safe-area-inset-bottom, 0px));
+    overflow-y: auto;
+    -webkit-overflow-scrolling: touch;
+    overscroll-behavior: contain;
+    touch-action: pan-y;
+    scrollbar-width: thin;
+    scrollbar-color: var(--scrollbar-thumb) transparent;
+  }
+  .folio-preview,
+  .folio-returns {
+    flex: 0 0 auto;
+    margin-inline: 0;
+    background: var(--color-card);
+    box-shadow: none;
+  }
+  .folio-returns,
+  .folio-returns:has(.ret-list) {
+    min-height: 0;
+    overflow: visible;
+  }
+  .ret-list {
+    overflow-y: visible;
+    padding-right: 0;
+  }
+  .folio-photo-wrap { height: 128px; }
+}
+@media (max-width: 760px) {
+  .gallery-head {
+    flex-direction: column;
+    align-items: stretch;
+    gap: 8px;
+  }
+  .geo-bar {
+    width: 100%;
+    min-width: 0;
+    flex-direction: column;
+    flex-wrap: nowrap;
+    align-items: stretch;
+    gap: 8px;
+  }
+  #origin-sep,
+  #city-band-note {
+    display: none !important;
+  }
+  .origin-seg {
+    width: 100%;
+    flex-wrap: nowrap;
+    border-radius: var(--radius-pill);
+  }
+  .view-primary-row {
+    width: 100%;
+    min-width: 0;
+    display: flex;
+    align-items: stretch;
+    gap: 8px;
+  }
+  #view-seg {
+    flex: 1 1 auto;
+    min-width: 0;
+    flex-wrap: nowrap;
+    overflow-x: auto;
+    overflow-y: hidden;
+    -webkit-overflow-scrolling: touch;
+    touch-action: pan-x pan-y;
+    overscroll-behavior-x: contain;
+    scrollbar-width: none;
+    border-radius: var(--radius-pill);
+  }
+  #view-seg::-webkit-scrollbar {
+    display: none;
+  }
+  .view-primary-row #btn-starred-only {
+    flex: 0 0 auto;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    min-height: 44px;
+    padding: 4px 11px;
+    font-size: 0.76rem;
+    white-space: nowrap;
+  }
+  .origin-seg .seg-btn,
+  #view-seg .seg-btn {
+    flex: 1 1 auto;
+    min-height: 36px;
+    padding: 4px 8px;
+    text-align: center;
+    font-size: 0.76rem;
+    white-space: nowrap;
+  }
+  .origin-seg .seg-btn {
+    flex: 1 1 0;
+  }
+  .country-strip,
+  .quick-chips,
+  #month-chips {
+    width: 100%;
+    max-width: 100%;
+    min-width: 0;
+    flex-wrap: nowrap;
+    overflow-x: auto;
+    overflow-y: hidden;
+    -webkit-overflow-scrolling: touch;
+    touch-action: pan-x pan-y;
+    overscroll-behavior-x: contain;
+    scrollbar-width: none;
+    padding-right: 12px;
+  }
+  .country-strip::-webkit-scrollbar,
+  .quick-chips::-webkit-scrollbar,
+  #month-chips::-webkit-scrollbar {
+    display: none;
+  }
+  .country-tab,
+  .quick-chips .e-chip,
+  #month-chips .e-chip {
+    flex: 0 0 auto;
+    min-height: 36px;
+    white-space: nowrap;
+  }
+  .toolbar-row {
+    flex-direction: column;
+    flex-wrap: nowrap;
+    align-items: stretch;
+    min-width: 0;
+    gap: 8px;
+  }
+  .quick-chips {
+    flex: 0 0 auto;
+  }
+  .toolbar-actions {
+    margin-left: 0;
+    justify-content: flex-end;
+  }
+  .date-row {
+    display: block;
+    margin-top: 8px;
+    padding-top: 8px;
+  }
+  .mobile-date-slot {
+    grid-column: 1 / -1;
+  }
+  .mobile-date-slot .date-range-group {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr);
+    align-items: center;
+    gap: 8px;
+  }
+  .mobile-date-slot .date-range-group label {
+    display: none;
+  }
+  .mobile-date-slot .date-input {
+    width: 100%;
+    min-width: 0;
+  }
+  .acc-panel,
+  .acc-panel.is-open {
+    flex: 0 0 220px;
+    height: 156px;
+  }
+  .acc-body { padding: 12px; }
+  .acc-city-name { font-size: 1.38rem; }
+  .acc-city-price { font-size: 1.12rem; }
+  .index-row {
+    grid-template-columns: 30px minmax(0, 1fr) auto;
+    gap: 8px 10px;
+    align-items: start;
+    contain-intrinsic-size: auto 140px;
+  }
+  .row-star {
+    grid-column: 1;
+    grid-row: 1;
+    padding-top: 2px;
+  }
+  .row-route {
+    grid-column: 2;
+    grid-row: 1;
+    min-width: 0;
+  }
+  .row-price {
+    grid-column: 3;
+    grid-row: 1;
+    text-align: right;
+  }
+  .row-date {
+    grid-column: 2 / -1;
+    grid-row: 2;
+    padding-top: 8px;
+    border-top: 1px dashed var(--color-rule);
+  }
+  .group-children-tray {
+    margin: 4px 0 12px 12px;
+  }
+}
+@media (max-width: 600px) {
+  :root { --gutter: 14px; }
+  .index-panel { padding: 14px 12px; }
+  .filter-toolbar { padding: 12px; }
+  .more-grid { grid-template-columns: minmax(0, 1fr); }
+}
+@media (max-width: 420px) {
+  .mobile-date-slot .date-range-group {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 6px;
+  }
+  .mobile-date-slot .date-range-group > span {
+    display: none;
+  }
+  .view-primary-row {
+    gap: 6px;
+  }
+  #view-seg {
+    padding: 3px;
+  }
+  #view-seg .seg-btn {
+    padding: 4px 7px;
+    font-size: 0.74rem;
+  }
+  .view-primary-row #btn-starred-only {
+    padding: 4px 10px;
+    font-size: 0.74rem;
+  }
 }
 @media (prefers-reduced-motion: reduce) {
-  *, *::before, *::after { transition-duration: 0.01ms !important; animation-duration: 0.01ms !important; }
-  .city-strip { scroll-behavior: auto; }
-  .scroll-progress { display: none; }
+  *, *::before, *::after {
+    animation-duration: 0.01ms !important;
+    animation-delay: 0ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    transition-delay: 0ms !important;
+    scroll-behavior: auto !important;
+  }
+  .acc-img,
+  .folio-photo,
+  button:active,
+  a:active {
+    transform: none !important;
+  }
 }
   </style>
 </head>
 <body>
-  <a class="skip-link" href="#flight-explorer">跳至航班清單</a>
-  <div class="scroll-progress" id="scroll-progress" aria-hidden="true"></div>
-  <header class="dusk-hero">
-    <div class="hero-backdrop" id="hero-backdrop" aria-hidden="true"></div>
-    <div class="hero-backdrop-alt" id="hero-backdrop-alt" aria-hidden="true"></div>
-    <div class="hero-scrim" aria-hidden="true"></div>
-    <div class="wrap hero-split">
-      <div class="hero-copy">
-        <h1 class="hero-title">台北飛日韓泰越特價機票</h1>
-        <p class="hero-sub">從松山與桃園直飛日韓泰越熱門城市，整合含行李實付價與台灣連假請假天數，直接挑出未來六個月最值得出發的班次。</p>
-        <p class="hero-meta">
-          <span>更新時間 {{ generated_at }}，直飛來回含稅 TWD<span id="hero-meta-redeye">{% if exclude_redeye %} ｜ 已排除紅眼班機{% else %} ｜ 含紅眼班機{% endif %}</span> ｜ 請假 ≤ {{ max_pto_days }} 天{% if history_days > 0 %} ｜ 私人歷史庫已累積 {{ history_days }} 天 ({{ "{:,}".format(total_snapshots) }} 筆){% endif %}</span>
-          <span id="stale-badge" class="stale-badge hidden" role="status"></span>
-        </p>
-        <div class="hero-controls">
-          <button id="btn-baggage" class="glass-toggle" type="button" aria-pressed="true">含 20kg 行李實付 (+{{ "{:,}".format(lcc_baggage_estimate_twd) }})</button>
-          <button id="btn-no-redeye" class="glass-toggle" type="button" aria-pressed="{{ 'true' if exclude_redeye else 'false' }}">排除紅眼航班</button>
-        </div>
-        <details class="hero-help">
-          <summary>
-            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="10"/><path d="M9.09 9a3 3 0 0 1 5.83 1c0 2-3 3-3 3"/><path d="M12 17h.01"/></svg>
-            <span>計價、行李估計與折數怎麼算？</span>
-          </summary>
-          <div class="hero-help-body">
-            <ul>
-              <li><strong>含行李實付價</strong>：純廉航預設加計來回 20kg 托運行李估計費 +${{ "{:,}".format(lcc_baggage_estimate_twd) }}（真航空、Air Premia 已含行李免加計；傳航／廉航混搭折半），讓傳航與廉航在相同條件下公平比價。</li>
-              <li><strong>折數與省幅基準</strong>：與同城市、同航空類型（傳航／廉航分池）、同假別的本季行情中位數比較算出。</li>
-              <li><strong>Google 行情備註</strong>：Google Flights 提供的偏低／平常／高檔區間均以<strong>不含行李價</strong>計算。</li>
-            </ul>
-          </div>
-        </details>
-      </div>
+  <a class="skip-link" href="#flight-explorer">跳至航班篩選與清單</a>
+  <div class="ambient-backdrop" aria-hidden="true">
+    <div class="ambient-layer" id="ambient-bg"></div>
+    <div class="ambient-veil"></div>
+  </div>
 
-      <section class="glass-panel" id="glass-panel" aria-label="本期 3 張必搶神票">
-        <div class="glass-spotlight" id="glass-spotlight" aria-hidden="true"></div>
-        <div class="glass-head">
-          <span id="hero-panel-title">本期 3 張必搶神票</span>
-          <span id="hero-mode-hint"></span>
+  <header class="masthead">
+    <div class="wrap masthead-divider">
+      <div class="masthead-row">
+        <div class="masthead-title-wrap">
+          <div class="masthead-top-line">
+            <h1 class="hero-title">台北／台中飛日韓泰越特價機票</h1>
+          </div>
+          <div class="masthead-meta-wrap">
+            <p class="masthead-meta">
+              <span>更新時間 {{ generated_at }} ｜ 直飛來回含稅 TWD<span id="hero-meta-redeye">{% if exclude_redeye %} ｜ 已排除紅眼班機{% else %} ｜ 含紅眼班機{% endif %}</span> ｜ 請假 ≤ {{ max_pto_days }} 天{% if history_days > 0 %} ｜ 私人歷史庫已累積 {{ history_days }} 天 ({{ "{:,}".format(total_snapshots) }} 筆){% endif %}</span>
+            </p>
+            <span id="stale-badge" class="stale-badge hidden" role="status"></span>
+          </div>
         </div>
-        <div class="hero-grid" id="hero-grid"></div>
-        <noscript>
-          <p class="gr-sub">請開啟 JavaScript 以檢視完整互動機票看板。</p>
-        </noscript>
-      </section>
+        <div class="masthead-actions">
+          <button id="btn-baggage" class="paper-toggle" type="button" aria-pressed="true">含 20kg 行李實付 (+${{ "{:,}".format(lcc_baggage_estimate_twd) }})</button>
+          <button id="btn-redeye" class="paper-toggle" type="button" aria-pressed="{{ 'true' if exclude_redeye else 'false' }}">{{ '已排除紅眼航班' if exclude_redeye else '含紅眼航班' }}</button>
+          <button id="btn-theme" class="paper-toggle theme-toggle" type="button" aria-pressed="true">深色模式</button>
+        </div>
+      </div>
+      <details class="help-details">
+        <summary>計價、行李估計與折數怎麼算？</summary>
+        <div class="help-body">
+          <ul>
+            <li><strong>含行李實付價</strong>：純廉航預設加計來回 20kg 托運行李估計費 +${{ "{:,}".format(lcc_baggage_estimate_twd) }}（真航空、Air Premia 已含免加計；傳航／廉航混搭折半），讓傳航與廉航公平比價。</li>
+            <li><strong>折數與省幅基準</strong>：與同城市、同航空類型（傳航／廉航分池）、同假別的本季行情中位數比較算出。</li>
+            <li><strong>Google 行情備註</strong>：Google Flights 提供的偏低／平常／高檔區間均以<strong>不含行李價</strong>計算。</li>
+          </ul>
+        </div>
+      </details>
     </div>
   </header>
 
-  <section class="wrap cities-band" aria-label="選擇目的地城市">
-    <div class="band-head">
-      <div class="band-head-left">
-        <h2 class="band-title">選擇目的地城市</h2>
-        <div class="country-tabs" id="country-tabs" role="group" aria-label="依國家篩選"></div>
+  <section class="gallery-hero" id="cities-section" aria-label="目的地城市最低價攝影廊">
+    <div class="wrap gallery-divider">
+      <div class="gallery-head">
+        <div class="geo-bar">
+          <div class="seg-group origin-seg" id="origin-strip" role="group" aria-label="依出發機場篩選">
+            <button class="seg-btn" type="button" data-origin="" aria-pressed="true">全部出發</button>
+            <button class="seg-btn" type="button" data-origin="TPE" aria-pressed="false">台北 TPE</button>
+            <button class="seg-btn" type="button" data-origin="RMQ" aria-pressed="false">台中 RMQ</button>
+          </div>
+          <span class="geo-sep" id="origin-sep" aria-hidden="true">→</span>
+          <div class="country-strip" id="country-strip" role="group" aria-label="依目的地國家篩選"></div>
+        </div>
+        <span class="gallery-note" id="city-band-note">一眼對比各城最低價，點擊城市鎖定篩選</span>
       </div>
-      <span id="city-band-note" class="band-note">可左右滑動並點擊城市卡片，連動篩選下方清單與走勢圖</span>
-    </div>
-    <div class="city-strip-wrap">
-      <button id="strip-prev" class="strip-nav prev" type="button" aria-label="向左捲動城市列表" hidden>‹</button>
-      <div class="city-strip" id="city-strip" tabindex="-1"></div>
-      <button id="strip-next" class="strip-nav next" type="button" aria-label="向右捲動城市列表" hidden>›</button>
+      <div class="accordion-rail" id="accordion-rail"></div>
     </div>
   </section>
 
-  <main class="wrap well-band">
-    <section class="bone-well" id="flight-explorer" tabindex="-1" aria-label="航班探索清單">
-      <div class="well-controls">
-        <div class="chip-group" role="group" aria-label="核心篩選">
-          <div class="seg-control" role="group" aria-label="檢視範圍">
-            <button id="chip-deals" class="seg-btn" type="button" aria-pressed="true">特價精選</button>
-            <button id="chip-inv" class="seg-btn" type="button" aria-pressed="false">傳航比廉航便宜 (<span id="inv-count">0</span>)</button>
-            <button id="chip-all" class="seg-btn" type="button" aria-pressed="false">全部</button>
+  <main class="wrap almanac-main">
+    <section class="filter-toolbar" aria-label="航班條件篩選器">
+      <div class="toolbar-row">
+        <div class="view-primary-row" id="view-primary-row">
+          <div class="seg-group" id="view-seg" role="group" aria-label="檢視範圍">
+            <button id="view-deals" class="seg-btn" type="button" aria-pressed="true">特價精選</button>
+            <button id="view-inv" class="seg-btn" type="button" aria-pressed="false">傳航比廉航便宜 (<span id="inv-count">0</span>)</button>
+            <button id="view-all" class="seg-btn" type="button" aria-pressed="false">全部</button>
           </div>
-          <button id="chip-hol" class="w-chip" type="button" aria-pressed="false"{% if long_weekends %} aria-expanded="false" aria-controls="holiday-drawer"{% endif %}>台灣連假</button>
-          <button id="chip-low-pto" class="w-chip" type="button" aria-pressed="false">請假 ≤ 2 天</button>
-          <button id="chip-long-trip" class="w-chip" type="button" aria-pressed="false">出遊 ≥ 5 天</button>
-          <button id="btn-starred-only" class="w-chip" type="button" aria-pressed="false">收藏 (<span id="star-count">0</span>)</button>
         </div>
-
-        <div class="chip-group">
-          <button id="btn-group-dates" class="w-chip" type="button" aria-pressed="true">折疊同航線</button>
-          <button id="btn-toggle-chart" class="w-chip" type="button" aria-expanded="false" aria-controls="chart-drawer">走勢圖</button>
-          <button id="btn-more-filters" class="w-chip" type="button" aria-expanded="false" aria-controls="more-filters-drawer">更多篩選<span id="more-count-badge"></span></button>
-          <button id="btn-reset" class="w-chip" type="button" disabled>重設</button>
+        <div class="chip-group quick-chips" id="quick-chips" role="group" aria-label="快捷篩選">
+          <button id="btn-more-filters" class="e-chip" type="button" aria-expanded="false" aria-controls="more-filters-drawer">更多篩選<span id="more-count-badge"></span></button>
+          <button id="chip-hol" class="e-chip" type="button" aria-pressed="false"{% if long_weekends %} aria-expanded="false" aria-controls="holiday-drawer"{% endif %}>台灣連假</button>
+          <button id="chip-low-pto" class="e-chip" type="button" aria-pressed="false">請假 ≤ 2 天</button>
+          <button id="chip-long-trip" class="e-chip" type="button" aria-pressed="false">出遊 ≥ 5 天</button>
+          <button id="btn-starred-only" class="e-chip" type="button" aria-pressed="false">收藏 (<span id="star-count">0</span>)</button>
+          <button id="btn-toggle-chart" class="e-chip" type="button" aria-expanded="false" aria-controls="chart-drawer">走勢圖</button>
+        </div>
+        <div class="chip-group toolbar-actions" id="toolbar-actions">
+          <button id="btn-share-link" class="quiet-action" type="button" aria-label="複製目前篩選條件的分享連結">分享連結</button>
+          <button id="btn-reset" class="quiet-action hidden" type="button" disabled>重設</button>
         </div>
       </div>
 
-      <div id="date-filter-bar" class="date-filter-bar" role="group" aria-label="出發月份與日期區間篩選">
-        <div class="date-months" id="month-chips" role="group" aria-label="依出發月份快篩"></div>
-        <div class="date-range-group" role="group" aria-label="自訂出發日期區間">
-          <label class="date-range-label" for="f-date-from">出發日</label>
+      <div id="date-filter-bar" class="date-row" role="group" aria-label="出發月份與日期區間篩選">
+        <div class="chip-group" id="month-chips" role="group" aria-label="依出發月份快篩（可複選）"></div>
+        <div id="date-range-group" class="chip-group date-range-group" role="group" aria-label="自訂出發日期區間">
+          <label for="f-date-from" class="gallery-note">出發日</label>
           <input id="f-date-from" class="date-input" type="date" aria-label="出發最早日期" />
-          <span class="date-sep" aria-hidden="true">–</span>
+          <span class="gallery-note" aria-hidden="true">至</span>
           <input id="f-date-to" class="date-input" type="date" aria-label="出發最晚日期" />
         </div>
       </div>
 
-      <div class="well-mode-bar" role="group" aria-label="目前計價與航班顯示方式">
-        <span>目前顯示：</span>
-        <button id="well-btn-baggage" class="mode-pill" type="button" aria-pressed="true">含 20kg 行李實付 (+{{ "{:,}".format(lcc_baggage_estimate_twd) }}) <span class="mode-act">切換</span></button>
-        <button id="well-btn-no-redeye" class="mode-pill" type="button" aria-pressed="{{ 'true' if exclude_redeye else 'false' }}">{{ '已排除紅眼' if exclude_redeye else '含紅眼班機' }} <span class="mode-act">切換</span></button>
-        <button id="btn-share-link" class="mode-pill mode-share" type="button" aria-label="複製目前篩選條件的分享連結">複製篩選連結</button>
-      </div>
-
-      <div id="active-filters-bar" class="active-filters-bar hidden" role="group" aria-label="目前套用的篩選條件"></div>
-
       {% if long_weekends %}
-      <div id="holiday-drawer" class="sub-panel hidden">
-        <div class="chip-group" id="holiday-chips">
-          <button class="w-chip" type="button" data-lw="" aria-pressed="true">全部連假</button>
-          {% for lw in long_weekends %}
-          <button class="w-chip" type="button" data-lw="{{ lw.name }}" aria-pressed="false">{{ lw.name }} {{ lw.start_date.strftime('%m/%d') }} ({{ lw.length }}天)</button>
-          {% endfor %}
+      <div id="holiday-drawer" class="drawer-collapse">
+        <div class="drawer-inner">
+          <div class="sub-panel">
+            <div class="chip-group" id="holiday-chips">
+              <button class="e-chip" type="button" data-lw="" aria-pressed="true">全部連假</button>
+              {% for lw in long_weekends %}
+              <button class="e-chip" type="button" data-lw="{{ lw.name }}" aria-pressed="false">{{ lw.name }} {{ lw.start_date.strftime('%m/%d') }} ({{ lw.length }}天)</button>
+              {% endfor %}
+            </div>
+          </div>
         </div>
       </div>
       {% endif %}
 
-      <div id="more-filters-drawer" class="sub-panel hidden">
-        <div class="more-grid">
-          <div class="field">
-            <label for="f-search">關鍵字搜尋</label>
-            <input id="f-search" type="search" placeholder="航空、城市、日期" />
+      <div id="more-filters-drawer" class="drawer-collapse">
+        <div class="drawer-inner">
+          <div class="sub-panel">
+            <div class="more-grid">
+              <div class="field">
+                <label for="f-search">關鍵字搜尋</label>
+                <input id="f-search" type="search" placeholder="城市、航空、日期或連假" />
+              </div>
+              <div class="field">
+                <label for="f-airline">航空公司</label>
+                <select id="f-airline">
+                  <option value="">全部航空</option>
+                  {% for a in airlines %}
+                  <option value="{{ a }}">{{ a }}</option>
+                  {% endfor %}
+                </select>
+              </div>
+              <div class="field">
+                <label for="f-carrier">航空類型</label>
+                <select id="f-carrier">
+                  <option value="">傳航與廉航</option>
+                  <option value="fsc">僅傳統航空</option>
+                  <option value="lcc">僅廉價航空</option>
+                </select>
+              </div>
+              <div class="field">
+                <label for="f-origin">出發機場</label>
+                <select id="f-origin">
+                  <option value="">桃園與台中</option>
+                  <option value="TPE">桃園 TPE</option>
+                  <option value="RMQ">台中 RMQ</option>
+                </select>
+              </div>
+              <div class="field">
+                <label for="f-tier">神價分級</label>
+                <select id="f-tier">
+                  <option value="">不限分級</option>
+                  <option value="S">僅必搶 (S)</option>
+                  <option value="SA">必搶與超值 (S/A)</option>
+                </select>
+              </div>
+              <div class="field mobile-date-slot" id="mobile-date-slot" hidden>
+                <span class="gallery-note">自訂出發日區間</span>
+              </div>
+            </div>
+            <div class="mobile-drawer-actions" id="mobile-drawer-actions" hidden></div>
+            {% if threshold_rows %}
+            <details class="help-details">
+              <summary>各城市特價判定門檻（來回含稅不含行李價上限）</summary>
+              <div class="mini-table-wrap">
+                <table class="mini-table" id="threshold-table">
+                  <thead>
+                    <tr><th>城市</th><th>廉航平日</th><th>廉航週末</th><th>廉航連假</th><th>傳航平日</th><th>傳航週末</th><th>傳航連假</th></tr>
+                  </thead>
+                  <tbody>
+                    {% for t in threshold_rows %}
+                    <tr>
+                      <td><strong>{{ t.name }}</strong></td>
+                      <td>${{ "{:,}".format(t.lcc_weekday) }}</td>
+                      <td>${{ "{:,}".format(t.lcc_weekend) }}</td>
+                      <td>${{ "{:,}".format(t.lcc_holiday) }}</td>
+                      <td>${{ "{:,}".format(t.fsc_weekday) }}</td>
+                      <td>${{ "{:,}".format(t.fsc_weekend) }}</td>
+                      <td>${{ "{:,}".format(t.fsc_holiday) }}</td>
+                    </tr>
+                    {% endfor %}
+                  </tbody>
+                </table>
+              </div>
+            </details>
+            {% endif %}
           </div>
-          <div class="field">
-            <label for="f-airline">航空公司</label>
-            <select id="f-airline">
-              <option value="">全部航空</option>
-              {% for a in airlines %}
-              <option value="{{ a }}">{{ a }}</option>
-              {% endfor %}
-            </select>
-          </div>
-          <div class="field">
-            <label for="f-carrier">航空類型</label>
-            <select id="f-carrier">
-              <option value="">傳航與廉航</option>
-              <option value="fsc">僅傳統航空</option>
-              <option value="lcc">僅廉價航空</option>
-            </select>
-          </div>
-          <div class="field">
-            <label for="f-origin">出發機場</label>
-            <select id="f-origin">
-              <option value="">松山與桃園</option>
-              <option value="TPE">桃園 TPE</option>
-              <option value="TSA">松山 TSA</option>
-            </select>
-          </div>
-          <div class="field">
-            <label for="f-tier">神價分級</label>
-            <select id="f-tier">
-              <option value="">不限分級</option>
-              <option value="S">僅必搶 (S)</option>
-              <option value="SA">必搶與超值 (S/A)</option>
-            </select>
-          </div>
-        </div>
-
-        {% if threshold_rows %}
-        <details class="threshold-drawer">
-          <summary>各城市特價判定門檻（來回含稅不含行李價上限）</summary>
-          <p class="cell-sub" style="margin-top:var(--space-xs);">航班來回含稅不含行李價須低於下表上限，才會進入「特價精選」與必搶評級（廉價航空與傳統航空分池判定）。</p>
-          <div class="table-scroll" style="margin-top:var(--space-xs);">
-            <table class="well-table">
-              <thead>
-                <tr>
-                  <th>城市</th>
-                  <th>廉航平日</th>
-                  <th>廉航週末</th>
-                  <th>廉航連假</th>
-                  <th>傳航平日</th>
-                  <th>傳航週末</th>
-                  <th>傳航連假</th>
-                </tr>
-              </thead>
-              <tbody>
-                {% for t in threshold_rows %}
-                <tr>
-                  <td class="cell-main">{{ t.name }}</td>
-                  <td>${{ "{:,}".format(t.lcc_weekday) }}</td>
-                  <td>${{ "{:,}".format(t.lcc_weekend) }}</td>
-                  <td>${{ "{:,}".format(t.lcc_holiday) }}</td>
-                  <td>${{ "{:,}".format(t.fsc_weekday) }}</td>
-                  <td>${{ "{:,}".format(t.fsc_weekend) }}</td>
-                  <td>${{ "{:,}".format(t.fsc_holiday) }}</td>
-                </tr>
-                {% endfor %}
-              </tbody>
-            </table>
-          </div>
-        </details>
-        {% endif %}
-      </div>
-
-      <div id="chart-drawer" class="sub-panel hidden">
-        <div class="well-controls">
-          <div class="chip-group" id="chart-city-tabs" role="group" aria-label="切換走勢圖城市"></div>
-          <span class="cell-sub" id="chart-summary-text"></span>
-        </div>
-        <div class="chart-stage">
-          <svg id="trend-svg" class="chart-svg" viewBox="0 0 980 240" role="group" aria-label="未來六個月廉航與傳航最低票價走勢圖"></svg>
-          <div id="chart-tooltip" class="chart-tooltip" role="status" aria-live="polite"></div>
         </div>
       </div>
 
-      <div class="well-status">
-        <span id="result-status" role="status" aria-atomic="true"></span>
-        <label class="mobile-sort-wrap" for="mobile-sort">
-          排序
-          <select id="mobile-sort" aria-label="排序方式">
-            <option value="price:asc">實付價 低→高</option>
-            <option value="price:desc">實付價 高→低</option>
-            <option value="depart_date:asc">出發日期 近→遠</option>
-            <option value="depart_date:desc">出發日期 遠→近</option>
-            <option value="pto_days:asc">請假天數 少→多</option>
-          </select>
-        </label>
-        <span id="well-status-hint">點擊星號可收藏比價 · 點擊訂票將前往外站查詢即時票價，廉航實付價含 20kg 托運預估</span>
+      <div id="chart-drawer" class="drawer-collapse">
+        <div class="drawer-inner">
+          <div class="sub-panel">
+            <div class="toolbar-row">
+              <div class="chip-group" id="chart-city-tabs" role="group" aria-label="切換走勢圖城市"></div>
+              <span class="gallery-note" id="chart-summary"></span>
+            </div>
+            <div class="chart-stage">
+              <svg id="trend-svg" class="chart-svg" viewBox="0 0 980 240" role="group" aria-label="未來六個月廉航與傳航最低票價走勢圖"></svg>
+              <div id="chart-tooltip" class="chart-tooltip" role="status" aria-live="polite"></div>
+            </div>
+          </div>
+        </div>
       </div>
 
-      <div class="table-scroll" id="offers-table-wrap">
-        <table class="well-table offers-table">
-          <thead>
-            <tr>
-              <th>航線</th>
-              <th>航空與起飛</th>
-              <th aria-sort="none"><button class="sort-btn" data-sort="depart_date" type="button">去回日期 <span class="sort-ind" aria-hidden="true"></span></button></th>
-              <th aria-sort="none"><button class="sort-btn" data-sort="pto_days" type="button">請假 <span class="sort-ind" aria-hidden="true"></span></button></th>
-              <th aria-sort="ascending"><button class="sort-btn" data-sort="price" type="button"><span id="price-col-label">實付價</span> <span class="sort-ind" aria-hidden="true">↑</span></button></th>
-              <th class="num-col">訂票與比價</th>
-            </tr>
-          </thead>
-          <tbody id="offers-tbody"></tbody>
-        </table>
-      </div>
-      <div id="empty-state" class="empty-state hidden" role="status" aria-live="polite"></div>
-
-      <div class="pager" id="offers-pager">
-        <span id="pager-info" class="cell-sub"></span>
-        <div class="pager-btns">
-          <button id="prev-page" class="pager-btn" type="button">上一頁</button>
-          <button id="next-page" class="pager-btn" type="button">下一頁</button>
+      <div id="active-filters-bar" class="drawer-collapse" role="group" aria-label="目前套用條件">
+        <div class="drawer-inner">
+          <div class="active-bar-inner" id="active-filters-inner"></div>
         </div>
       </div>
     </section>
 
+    <div class="folio-split">
+      <section class="index-panel" id="flight-explorer" tabindex="-1" aria-label="特價機票明細索引">
+        <div class="status-bar">
+          <span id="result-status" role="status" aria-atomic="true"></span>
+          <div class="status-controls" id="status-controls">
+            <button id="btn-group-dates" class="quiet-chip" type="button" aria-pressed="true">折疊同航線</button>
+            <label for="sort-select">排序
+              <select id="sort-select" class="sort-select">
+                <option value="price:asc">實付價 低→高</option>
+                <option value="price:desc">實付價 高→低</option>
+                <option value="depart_date:asc">出發日期 近→遠</option>
+                <option value="depart_date:desc">出發日期 遠→近</option>
+                <option value="pto_days:asc">請假天數 少→多</option>
+              </select>
+            </label>
+          </div>
+        </div>
+        <div id="index-list"></div>
+        <div id="empty-state" class="empty-box hidden" role="status" aria-live="polite"></div>
+        <div class="pager" id="pager">
+          <span id="pager-info"></span>
+          <div class="pager-btns">
+            <button id="prev-page" class="e-chip" type="button">上一頁</button>
+            <button id="next-page" class="e-chip" type="button">下一頁</button>
+          </div>
+        </div>
+      </section>
+
+      <aside class="folio-rail" id="folio-rail" aria-label="航班細節與同日選擇">
+        <div class="sheet-bar">
+          <span class="sheet-handle" aria-hidden="true"></span>
+          <div class="sheet-bar-row">
+            <span class="sheet-bar-title" id="sheet-bar-title">航班明細與同日選項</span>
+            <button class="sheet-close" id="sheet-close" type="button" aria-label="關閉航班明細">關閉 ✕</button>
+          </div>
+        </div>
+        <div class="sheet-body" id="sheet-body">
+          <section class="folio-preview" id="folio-preview" aria-label="航班細節活頁預覽"></section>
+          <section class="folio-returns" id="folio-returns" aria-label="回程與同日期班次參考"></section>
+        </div>
+      </aside>
+    </div>
+
     <footer class="credits">
-      城市代表攝影圖源：
-      日本國家旅遊局 JNTO（大阪）、釜山觀光公社 Visit Busan（釜山）、
+      城市代表攝影圖源：日本國家旅遊局 JNTO（大阪）、釜山觀光公社 Visit Busan（釜山）、
       <a href="https://commons.wikimedia.org/wiki/File:Sunset_at_Wat_Arun,_Bangkok_(2026)_-_IMG_01.jpg" target="_blank" rel="noopener noreferrer">Wikimedia Commons（曼谷）</a>、
       <a href="https://commons.wikimedia.org/wiki/File:Ho_Chi_Minh_City_panorama_2019.jpg" target="_blank" rel="noopener noreferrer">Wikimedia Commons（胡志明市）</a>、
       <a href="https://commons.wikimedia.org/wiki/File:Evening_at_the_lake_(4855499739).jpg" target="_blank" rel="noopener noreferrer">Wikimedia Commons（河內）</a>
@@ -1935,28 +2458,56 @@ details.threshold-drawer .table-scroll { overflow-x: auto; }
     </footer>
   </main>
 
-  <button id="back-to-top" class="back-to-top" type="button" aria-label="回到頁面頂部">
-    <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 19V5"/><path d="m5 12 7-7 7 7"/></svg>
-    <span>回到頂部</span>
-  </button>
+  <div class="sheet-backdrop" id="sheet-backdrop" aria-hidden="true"></div>
+  <div id="toast" class="toast" role="status" aria-live="polite"></div>
+  <button id="back-top" class="back-top" type="button" aria-label="回到頁面頂部">回到頂部</button>
 
   <script id="flight-data" type="application/json">{{ payload_json | safe }}</script>
   <script>
-    const PAYLOAD = JSON.parse(document.getElementById("flight-data").textContent || "{}");
+  (function () {
+    "use strict";
+    const PAYLOAD = JSON.parse((document.getElementById("flight-data") || {}).textContent || "{}");
     const CITY_PHOTOS = PAYLOAD.city_photos || {};
+    const HERO_FALLBACK_PHOTO = PAYLOAD.hero_photo_url || "";
     const BAGGAGE_FEE = Number(PAYLOAD.baggage_fee ?? {{ lcc_baggage_estimate_twd }});
+    const DEFAULT_EXCLUDE_REDEYE = PAYLOAD.exclude_redeye !== undefined ? Boolean(PAYLOAD.exclude_redeye) : true;
     const PAGE_SIZE = 40;
+    const GROUP_INITIAL_CHUNK = 24;
+    const GROUP_APPEND_CHUNK = 32;
     const WEEKDAYS = ["日", "一", "二", "三", "四", "五", "六"];
     const STAR_STORAGE_KEY = "tw_flight_starred_v1";
+    const THEME_STORAGE_KEY = "tw_flight_theme_v2";
+    const COUNTRY_LABELS = { JP: "日本", KR: "韓國", TH: "泰國", VN: "越南" };
+    const COUNTRY_ORDER = ["JP", "KR", "TH", "VN"];
+    const CARRIER_ENUM = ["fsc", "lcc", "unknown"];
+    const TIER_ENUM = ["none", "B", "A", "S"];
 
-    function safeUrl(u) {
+    const el = (id) => document.getElementById(id);
+    const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (m) => ({
+      "&": "&amp;", "<": "&lt;", ">": "&gt;", "\"": "&quot;", "'": "&#39;"
+    }[m]));
+    const _numFmt = new Intl.NumberFormat("zh-TW");
+    const fmtDollar = (n) => n != null ? "$" + _numFmt.format(Number(n)) : "";
+    const cmpIso = (a, b) => (a < b ? -1 : (a > b ? 1 : 0));
+    const setText = (node, txt) => { if (node && node.textContent !== txt) node.textContent = txt; };
+    const setAttr = (node, name, val) => { if (node && node.getAttribute(name) !== val) node.setAttribute(name, val); };
+    const fmtDuration = (m) => m > 0 ? `${Math.floor(m / 60)}h ${String(m % 60).padStart(2, "0")}m` : "";
+    const safeUrl = (u) => {
       const s = String(u || "").trim();
       return /^https?:\/\//i.test(s) && !/[\r\n\x00\\]/.test(s) ? s : "#";
-    }
+    };
+    const starIcon = () => '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><polygon points="12 2 15.09 8.26 22 9.27 17 14.14 18.18 21.02 12 17.77 5.82 21.02 7 14.14 2 9.27 8.91 8.26 12 2"/></svg>';
+    const chevronIcon = () => '<svg class="expand-chevron" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="6 9 12 15 18 9"/></svg>';
+    const safeCssUrl = (u) => String(u || "").replace(/[\r\n\0]/g, "").replace(/["\\]/g, "\\$&");
+    const prefersReducedMotion = () => Boolean(reducedMotionMq && reducedMotionMq.matches);
+    const themeIcon = (isDark) => isDark
+      ? '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/></svg>'
+      : '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"/></svg>';
+
     function buildGoogleUrl(token) {
       const s = String(token || "");
       if (s.startsWith("tfs:")) {
-        return `https://www.google.com/travel/flights?tfs=${encodeURIComponent(s.slice(4))}&curr=TWD&hl=zh-TW`;
+        return `https://www.google.com/travel/flights/search?tfs=${encodeURIComponent(s.slice(4))}&curr=TWD&hl=zh-TW`;
       }
       return safeUrl(s);
     }
@@ -1968,46 +2519,104 @@ details.threshold-drawer .table-scroll { overflow-x: auto; }
     function buildTripcomUrl(origin, dest, depIso, retIso, directOnly) {
       return `https://tw.trip.com/flights/showfarefirst?dcity=${origin.toLowerCase()}&acity=${dest.toLowerCase()}&ddate=${depIso}&rdate=${retIso}&triptype=rt&class=y&quantity=1&nonstoponly=${directOnly ? "on" : "off"}&curr=TWD`;
     }
-
-    const COUNTRY_LABELS = { JP: "日本", KR: "韓國", TH: "泰國", VN: "越南" };
-    const COUNTRY_ORDER = ["JP", "KR", "TH", "VN"];
+    function getOfferLinks(o) {
+      return {
+        booking_url: buildGoogleUrl(o.google_token),
+        skyscanner_url: buildSkyscannerUrl(o.origin, o.dest, o.depart_date, o.return_date, o.direct_only),
+        tripcom_url: buildTripcomUrl(o.origin, o.dest, o.depart_date, o.return_date, o.direct_only)
+      };
+    }
+    function getSearchHay(o) {
+      if (o._hay !== undefined) return o._hay;
+      const tm = o._tm;
+      o._hay = `${tm.hayBase} ${o.airline_name.toLowerCase()}`;
+      return o._hay;
+    }
 
     const _TRIPS = PAYLOAD.trips || [];
     const _AIRLINES = PAYLOAD.airlines || [];
-    const OFFERS = (PAYLOAD.offers || []).map((r) => {
-      const t = _TRIPS[r[0]] || [];
-      const airlineName = _AIRLINES[r[1]] || "";
-      const minLccAirline = r[12] >= 0 ? (_AIRLINES[r[12]] || "") : "";
-      const flags = r[16] || 0;
+    const _GNOTES = PAYLOAD.gnotes || [];
+    const ISO_DATE_RE = /^(\d{4})-(\d{2})-(\d{2})$/;
+    function isValidIsoDate(s) {
+      const m = ISO_DATE_RE.exec(String(s || "").trim());
+      if (!m) return false;
+      const y = Number(m[1]), mo = Number(m[2]), d = Number(m[3]);
+      const dt = new Date(Date.UTC(y, mo - 1, d));
+      return dt.getUTCFullYear() === y && dt.getUTCMonth() === mo - 1 && dt.getUTCDate() === d;
+    }
+
+    const _TRIPS_META = _TRIPS.map((t) => {
       const origin = t[0] || "";
       const dest = t[1] || "";
+      const destCity = t[2] || "";
       const dep = t[3] || "";
       const ret = t[4] || "";
-      const directOnly = Boolean(flags & 64);
-      const destCity = t[2] || "";
-      const destCountry = String(t[11] || "").toUpperCase();
-      const countryZh = COUNTRY_LABELS[destCountry] || destCountry;
       const holidayLabel = t[7] || "";
       const destHolidays = t[9] || [];
+      const destCountry = String(t[11] || "").toUpperCase();
+      const countryZh = COUNTRY_LABELS[destCountry] || destCountry;
       return {
-        deal_key: `${origin}|${dest}|${dep}|${ret}|${airlineName}`,
         origin,
         dest,
-        dest_city_name: destCity,
-        dest_country: destCountry,
-        depart_date: dep,
-        return_date: ret,
-        total_days: t[5] || 0,
-        trip_category: t[6] || "weekday",
-        holiday_label: holidayLabel,
-        pto_days: t[8] || 0,
-        dest_holidays: destHolidays,
-        search_hay: `${destCity} ${countryZh} ${destCountry} ${origin} ${dest} ${airlineName} ${dep} ${ret} ${holidayLabel} ${destHolidays.join(" ")}`.toLowerCase(),
-        booking_url: buildGoogleUrl(t[10]),
-        skyscanner_url: buildSkyscannerUrl(origin, dest, dep, ret, directOnly),
-        tripcom_url: buildTripcomUrl(origin, dest, dep, ret, directOnly),
+        destCity,
+        destCountry,
+        dep,
+        depMonth: dep.slice(0, 7),
+        ret,
+        totalDays: t[5] || 0,
+        tripCategory: t[6] || "weekday",
+        holidayLabel,
+        holShort: holidayLabel.replace(/（\d+天）/, ""),
+        ptoDays: t[8] || 0,
+        destHolidays,
+        googleToken: t[10] || "",
+        sdKey: `${origin}|${dest}|${dep}|${ret}`,
+        hayBase: `${destCity} ${countryZh} ${destCountry} ${origin} ${dest} ${dep} ${ret} ${holidayLabel} ${destHolidays.join(" ")}`.toLowerCase()
+      };
+    });
+    const _EMPTY_TM = {
+      origin: "", dest: "", destCity: "", destCountry: "", dep: "", depMonth: "", ret: "",
+      totalDays: 0, tripCategory: "weekday", holidayLabel: "", holShort: "", ptoDays: 0,
+      destHolidays: [], googleToken: "", sdKey: "|||", hayBase: ""
+    };
+
+    const VALID_DEAL_KEYS = new Set();
+    const OFFERS = (PAYLOAD.offers || []).map((r, offerIdx) => {
+      const tm = _TRIPS_META[r[0]] || _EMPTY_TM;
+      const airlineName = _AIRLINES[r[1]] || "";
+      const flags = r[16] || 0;
+      const carrierRaw = r[2];
+      const carrierType = typeof carrierRaw === "number" ? (CARRIER_ENUM[carrierRaw] || "fsc") : (carrierRaw || "fsc");
+      const tierBagRaw = r[13];
+      const tierBareRaw = r[14];
+      const tierBag = typeof tierBagRaw === "number" ? (TIER_ENUM[tierBagRaw] || "none") : (tierBagRaw || "none");
+      const tierBare = typeof tierBareRaw === "number" ? (TIER_ENUM[tierBareRaw] || "none") : (tierBareRaw || "none");
+      const gNoteRaw = r[17];
+      const googleNote = typeof gNoteRaw === "number" ? (gNoteRaw >= 0 ? (_GNOTES[gNoteRaw] || "") : "") : (gNoteRaw || "");
+      const returnOptions = Array.isArray(r[18]) ? r[18] : null;
+      const dealKey = `${tm.sdKey}|${airlineName}`;
+      VALID_DEAL_KEYS.add(dealKey);
+      return {
+        _tm: tm,
+        deal_key: dealKey,
+        row_key: `${dealKey}|${r[3] || ""}|${offerIdx}`,
+        origin: tm.origin,
+        dest: tm.dest,
+        dest_city_name: tm.destCity,
+        dest_country: tm.destCountry,
+        depart_date: tm.dep,
+        depart_month: tm.depMonth,
+        return_date: tm.ret,
+        total_days: tm.totalDays,
+        trip_category: tm.tripCategory,
+        holiday_label: tm.holidayLabel,
+        hol_short: tm.holShort,
+        pto_days: tm.ptoDays,
+        dest_holidays: tm.destHolidays,
+        google_token: tm.googleToken,
+        direct_only: Boolean(flags & 64),
         airline_name: airlineName,
-        carrier_type: r[2] || "fsc",
+        carrier_type: carrierType,
         depart_time: r[3] || "--:--",
         arrival_time: r[4] || "--:--",
         duration_minutes: r[5] || 0,
@@ -2017,45 +2626,39 @@ details.threshold-drawer .table-scroll { overflow-x: auto; }
         ref_bag: r[9] || 0,
         inv_bare: r[10] || 0,
         inv_bag: r[11] || 0,
-        min_lcc_airline: minLccAirline,
-        tier_bag: r[13] || "none",
-        tier_bare: r[14] || "none",
+        tier_bag: tierBag,
+        tier_bare: tierBare,
         single_day_drop_twd: r[15] || 0,
         is_deal: Boolean(flags & 1),
         is_below_threshold: Boolean(flags & 2),
         is_red_eye: Boolean(flags & 4),
         is_historical_low_90d: Boolean(flags & 8),
-        is_p5_90d: Boolean(flags & 16),
-        is_single_day_plunge: Boolean(flags & 32),
-        is_google_62d_low: Boolean(flags & 128),
-        is_google_fsc_breakthrough: Boolean(flags & 256),
-        google_note: r[17] || ""
+        google_note: googleNote,
+        return_options: returnOptions,
+        has_return_options: Boolean(returnOptions && returnOptions.length)
       };
     });
 
-    const VALID_DEAL_KEYS = new Set(OFFERS.map((o) => o.deal_key));
     const VALID_AIRLINES = new Set(_AIRLINES);
-    const VALID_COUNTRIES = new Set(OFFERS.map((o) => o.dest_country).filter(Boolean));
-    const VALID_CITIES = new Set(OFFERS.map((o) => o.dest_city_name).filter(Boolean));
+    const VALID_COUNTRIES = new Set();
+    const VALID_CITIES = new Set();
+    const _depDateSet = new Set();
+    for (let i = 0; i < _TRIPS_META.length; i++) {
+      const tm = _TRIPS_META[i];
+      if (tm.destCountry) VALID_COUNTRIES.add(tm.destCountry);
+      if (tm.destCity) VALID_CITIES.add(tm.destCity);
+      if (isValidIsoDate(tm.dep)) _depDateSet.add(tm.dep);
+    }
     const VALID_HOLIDAYS = new Set(
-      Array.from(document.querySelectorAll("#holiday-chips .w-chip"))
+      Array.from(document.querySelectorAll("#holiday-chips [data-lw]"))
         .map((b) => b.dataset.lw)
         .filter(Boolean)
     );
-    const ISO_DATE_RE = /^(\d{4})-(\d{2})-(\d{2})$/;
-    function isValidIsoDate(s) {
-      const m = ISO_DATE_RE.exec(String(s || "").trim());
-      if (!m) return false;
-      const y = Number(m[1]), mo = Number(m[2]), d = Number(m[3]);
-      const dt = new Date(Date.UTC(y, mo - 1, d));
-      return dt.getUTCFullYear() === y && dt.getUTCMonth() === mo - 1 && dt.getUTCDate() === d;
-    }
-    const _ALL_DEP_DATES = Array.from(new Set(OFFERS.map((o) => o.depart_date).filter(isValidIsoDate))).sort();
+    const _ALL_DEP_DATES = Array.from(_depDateSet).sort();
     const DATA_MIN_DATE = _ALL_DEP_DATES.length ? _ALL_DEP_DATES[0] : "";
     const DATA_MAX_DATE = _ALL_DEP_DATES.length ? _ALL_DEP_DATES[_ALL_DEP_DATES.length - 1] : "";
     const ALL_MONTHS = Array.from(new Set(_ALL_DEP_DATES.map((d) => d.slice(0, 7)))).sort();
     const VALID_MONTHS = new Set(ALL_MONTHS);
-    const DEFAULT_EXCLUDE_REDEYE = Boolean(PAYLOAD.exclude_redeye);
 
     let starredSet = new Set();
     try {
@@ -2064,6 +2667,10 @@ details.threshold-drawer .table-scroll { overflow-x: auto; }
     } catch (_) {}
 
     const expandedGroups = new Set();
+    const selectedReturnByDeal = new Map();
+    const reducedMotionMq = window.matchMedia ? window.matchMedia("(prefers-reduced-motion: reduce)") : null;
+    const mobileMq = window.matchMedia ? window.matchMedia("(max-width: 1024px)") : { matches: false };
+    const mobileToolbarMq = window.matchMedia ? window.matchMedia("(max-width: 760px)") : { matches: false };
 
     const state = {
       includeBaggage: true,
@@ -2075,7 +2682,7 @@ details.threshold-drawer .table-scroll { overflow-x: auto; }
       longTripOnly: false,
       starredOnly: false,
       groupDates: true,
-      month: "",
+      months: [],
       dateFrom: "",
       dateTo: "",
       country: "",
@@ -2090,12 +2697,128 @@ details.threshold-drawer .table-scroll { overflow-x: auto; }
       page: 1,
       chartCity: OFFERS.length ? OFFERS[0].dest_city_name : ""
     };
+
+    let chartOpen = false;
+    let moreOpen = false;
+    let activeAccordionCity = state.chartCity || "大阪";
+    let focusedDealKey = "";
+    let activeOfferEv = null;
+    let mobileSheetOpen = false;
+    let lastSheetTrigger = null;
+    let _isBooted = false;
     let _suppressHashWrite = false;
     let _lastTotalPages = 1;
+    let _toastTimer = null;
+    let _searchTimer = null;
+    let _hashSyncTimer = null;
+    let _monthClickSeq = 0;
+    let _isComposing = false;
+    let _accordionHoverTimer = 0;
+    let _accordionOrderedPoolKey = "";
 
-    const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (m) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", "\"": "&quot;", "'": "&#39;" }[m]));
-    const fmtDollar = (n) => n != null ? "$" + Number(n).toLocaleString("zh-TW") : "";
-    const fmtDuration = (m) => m > 0 ? `${Math.floor(m / 60)}h${String(m % 60).padStart(2, "0")}m` : "";
+    const _countryBtnMap = new Map();
+    const _monthBtnMap = new Map();
+    let _monthSet = new Set();
+    const _accPanelMap = new Map();
+
+    function setSelectedMonths(list) {
+      const next = Array.from(new Set((list || []).filter((ym) => VALID_MONTHS.has(ym)))).sort();
+      state.months = next;
+      _monthSet = new Set(next);
+    }
+    let _accEmptyEl = null;
+    let _openAccordionEl = null;
+    let _lastAccRenderKey = "";
+    let _lastChartRenderKey = "";
+    let _ambientLoaded = false;
+    let _shimmerColor = "rgba(218, 178, 108, 0.22)";
+    let _starVersion = 0;
+    let _folioUi = null;
+    let _folioPhotoSlot = 0;
+    let _folioPhotoUrl = "";
+    let _folioPhotoSeq = 0;
+    let _lastReturnsKey = "";
+    let _lastSameDateAlts = [];
+    let _chartLccPts = [];
+    let _chartFscPts = [];
+    let _activeChartMarker = null;
+    let _cachedFilterGroupKey = "";
+    let _cachedSortSig = "";
+    let _cachedUnits = [];
+    let _cachedFilteredCount = 0;
+    let _cachedSCnt = 0;
+    let _cachedInvCount = 0;
+    let _cachedContextCount = 0;
+    let _displayedByKey = new Map();
+    let _groupItemByKey = new Map();
+    const _groupHydrateSeq = new Map();
+    let _hydrateTokenSeq = 0;
+    let _lastRenderPool = [];
+    let _activeSetGroupExpanded = null;
+
+    function shimmerOnce(node) {
+      if (!node || prefersReducedMotion() || typeof node.animate !== "function") return;
+      try {
+        node.getAnimations().forEach((a) => a.cancel());
+        node.animate(
+          [{ backgroundColor: _shimmerColor }, { backgroundColor: "transparent" }],
+          { duration: 380, easing: "cubic-bezier(0.22, 1, 0.36, 1)" }
+        );
+      } catch (_) {}
+    }
+
+    function runViewSwap(fn, allowTransition) {
+      if (allowTransition && typeof document.startViewTransition === "function" && !prefersReducedMotion()) {
+        try {
+          document.startViewTransition(fn);
+          return;
+        } catch (_) {}
+      }
+      fn();
+    }
+
+    function notifyToast(msg) {
+      const box = el("toast");
+      if (!box) return;
+      box.textContent = msg;
+      box.classList.add("is-visible");
+      clearTimeout(_toastTimer);
+      _toastTimer = setTimeout(() => box.classList.remove("is-visible"), 2200);
+    }
+
+    const _shortDateCache = new Map();
+    function shortDate(iso) {
+      let cached = _shortDateCache.get(iso);
+      if (cached !== undefined) return cached;
+      const parts = String(iso || "").split("-").map(Number);
+      if (parts.length !== 3) return iso || "";
+      const dt = new Date(Date.UTC(parts[0], parts[1] - 1, parts[2]));
+      cached = `${String(parts[1]).padStart(2, "0")}/${String(parts[2]).padStart(2, "0")}(${WEEKDAYS[dt.getUTCDay()]})`;
+      _shortDateCache.set(iso, cached);
+      return cached;
+    }
+    function formatMonthPillLabel(ym, prevYm) {
+      const y = ym.slice(0, 4);
+      const m = Number(ym.slice(5, 7));
+      return prevYm && prevYm.slice(0, 4) !== y ? `${y}/${m}月` : `${m}月`;
+    }
+    function formatDateScopeLabel() {
+      if (state.months.length) {
+        return state.months.map((ym, idx) => {
+          const prevYear = idx > 0 ? state.months[idx - 1].slice(0, 4) : "";
+          const m = Number(ym.slice(5, 7));
+          return ym.slice(0, 4) === prevYear ? `${m}月` : `${ym.slice(0, 4)}/${m}月`;
+        }).join("・");
+      }
+      const fmtMd = (iso) => `${iso.slice(5, 7)}/${iso.slice(8, 10)}`;
+      if (state.dateFrom && state.dateTo) {
+        return state.dateFrom === state.dateTo ? fmtMd(state.dateFrom) : `${fmtMd(state.dateFrom)}～${fmtMd(state.dateTo)}`;
+      }
+      if (state.dateFrom) return `${fmtMd(state.dateFrom)} 起`;
+      if (state.dateTo) return `${fmtMd(state.dateTo)} 止`;
+      return "";
+    }
+
     function classifyDepSlot(hhmm) {
       const m = /^(\d{1,2}):(\d{2})$/.exec(String(hhmm || "").trim());
       if (!m) return { key: "unknown", label: "" };
@@ -2106,6 +2829,24 @@ details.threshold-drawer .table-scroll { overflow-x: auto; }
       if (h < 18) return { key: "afternoon", label: "午去" };
       return { key: "evening", label: "晚去" };
     }
+    function classifyReturnSlot(hhmm) {
+      const m = /^(\d{1,2}):(\d{2})$/.exec(String(hhmm || "").trim());
+      if (!m) return { key: "unknown", label: "" };
+      const h = Number(m[1]), min = Number(m[2]);
+      if (h < 0 || h > 23 || min < 0 || min > 59) return { key: "unknown", label: "" };
+      if (h < 6 || h >= 23) return { key: "red_eye", label: "深夜紅眼" };
+      if (h < 12) return { key: "morning", label: "早回" };
+      if (h < 17) return { key: "afternoon", label: "午回" };
+      return { key: "late", label: "晚回玩滿" };
+    }
+    function isEarlyLanding(o) {
+      if (!o || o.is_red_eye) return false;
+      const m = /^(\d{1,2}):(\d{2})$/.exec(String(o.arrival_time || "").trim());
+      if (!m) return false;
+      const h = Number(m[1]), min = Number(m[2]);
+      return h >= 6 && h < 16 && min >= 0 && min <= 59;
+    }
+
     function parseGoogleNote(raw) {
       const s = String(raw || "").trim();
       if (!s) return null;
@@ -2119,873 +2860,270 @@ details.threshold-drawer .table-scroll { overflow-x: auto; }
       const refShort = refRaw.replace(/\s*不含行李/, "").trim();
       return { badge, refRaw, refShort, isHigh: rawLabel.includes("高檔") };
     }
-
-    const _shortDateCache = new Map();
-    function shortDate(iso) {
-      let cached = _shortDateCache.get(iso);
-      if (cached !== undefined) return cached;
-      const [y, m, d] = iso.split("-").map(Number);
-      const dt = new Date(y, m - 1, d);
-      cached = `${String(m).padStart(2, "0")}/${String(d).padStart(2, "0")}(${WEEKDAYS[dt.getDay()]})`;
-      _shortDateCache.set(iso, cached);
-      return cached;
+    function classifyGoogleNote(note) {
+      const s = String(note || "").trim();
+      if (!s) return null;
+      if (s.includes("打穿")) return { kind: "breakthrough", title: "傳航打穿 Google 典型低價", text: s };
+      if (s.includes("高檔")) return { kind: "high", title: "Google 評為高檔區間", text: s };
+      if (s.includes("最低") || s.includes("偏低")) return { kind: "low", title: "Google 歷史低價訊號", text: s };
+      return { kind: "neutral", title: "Google 行情參考", text: s };
     }
 
-    const TIER_RANK = { S: 0, A: 1, B: 2, none: 3 };
+    function formatPriceSub(ev) {
+      if (ev.savePct > 0) {
+        return ev.foldLabel ? `省 ${ev.savePct}%（${ev.foldLabel}）` : `省 ${ev.savePct}%`;
+      }
+      if (ev.bagAdded) return `含 ${fmtDollar(ev.o.bag_fee_added)} 托運`;
+      if (ev.o.carrier_type === "fsc") return "傳統航空已含行李";
+      if (ev.o.bag_fee_added === 0) return "已含托運行李";
+      return "不含托運行李";
+    }
 
-    function evalRow(o) {
-      const bagAdded = state.includeBaggage && o.bag_fee_added > 0;
+    function evalRow(o, includeBaggage) {
+      const incBag = includeBaggage !== undefined ? includeBaggage : state.includeBaggage;
+      const bagAdded = incBag && o.bag_fee_added > 0;
       const price = o.price + (bagAdded ? o.bag_fee_added : 0);
-      const refPrice = state.includeBaggage ? o.ref_bag : o.ref_bare;
-      const saveAmt = refPrice > 0 ? Math.round(refPrice - price) : 0;
+      const refPrice = incBag ? o.ref_bag : o.ref_bare;
       const savePct = refPrice > 0 ? Math.round(((refPrice - price) / refPrice) * 100) : 0;
       const foldNum = refPrice > 0 ? Math.round((price / refPrice) * 100) : 100;
       const foldLabel = foldNum < 95 ? (foldNum % 10 === 0 ? `${foldNum / 10}折` : `${foldNum}折`) : "";
-
-      const invDiff = state.includeBaggage ? o.inv_bag : o.inv_bare;
       const isInv = o.carrier_type === "fsc" && o.is_below_threshold && (
-        state.includeBaggage ? (o.inv_bare > 0 || o.inv_bag >= 1000) : (o.inv_bare > 0)
+        incBag ? (o.inv_bare > 0 || o.inv_bag >= 1000) : (o.inv_bare > 0)
       );
-
-      // 嚴格採用後端單一真實來源評級（已受 is_below_threshold 價格天花板約束，絕不漂移）
-      const tier = state.includeBaggage ? o.tier_bag : o.tier_bare;
-      const tierRank = TIER_RANK[tier] ?? 3;
-
+      const tier = incBag ? o.tier_bag : o.tier_bare;
       return {
-        o, price, bagAdded, refPrice, saveAmt, savePct, foldLabel,
-        invDiff, isInv, tier, tierRank, isValueDeal: o.is_deal && tier !== "none"
+        o, price, bagAdded, savePct, foldLabel,
+        isInv, tier, isValueDeal: o.is_deal && tier !== "none"
       };
     }
 
+    const _evalByBag = [null, null];
+    function getEvaluatedOffers(includeBaggage) {
+      const idx = includeBaggage ? 1 : 0;
+      let arr = _evalByBag[idx];
+      if (!arr) {
+        arr = OFFERS.map((o) => evalRow(o, includeBaggage));
+        _evalByBag[idx] = arr;
+      }
+      return arr;
+    }
+
     let _cachedBasePool = null;
+    let _cachedPoolMeta = null;
     let _cachedPoolKey = "";
+    let _cachedOriginsKey = "";
+    let _cachedAvailOrigins = null;
+    function getAvailableOrigins() {
+      const key = state.excludeRedEye ? "1" : "0";
+      if (_cachedAvailOrigins !== null && _cachedOriginsKey === key) return _cachedAvailOrigins;
+      _cachedOriginsKey = key;
+      const set = new Set();
+      for (let i = 0; i < OFFERS.length; i++) {
+        const o = OFFERS[i];
+        if ((!state.excludeRedEye || !o.is_red_eye) && o.origin) set.add(o.origin);
+      }
+      _cachedAvailOrigins = set;
+      return _cachedAvailOrigins;
+    }
     function getBasePool() {
-      const key = `${state.includeBaggage ? 1 : 0}|${state.excludeRedEye ? 1 : 0}`;
+      const key = `${state.includeBaggage ? 1 : 0}|${state.excludeRedEye ? 1 : 0}|${state.origin || ""}`;
       if (_cachedBasePool !== null && _cachedPoolKey === key) return _cachedBasePool;
       _cachedPoolKey = key;
-      _cachedBasePool = OFFERS.filter((o) => !state.excludeRedEye || !o.is_red_eye).map(evalRow);
+      const allEval = getEvaluatedOffers(state.includeBaggage);
+      const pool = [];
+      const validMonths = new Set();
+      const validCountries = new Set();
+      const citySet = new Set();
+      const citiesByCountry = new Map();
+      const cityMinPrice = new Map();
+      const sameDateMap = new Map();
+      const exRed = state.excludeRedEye;
+      const org = state.origin;
+      for (let i = 0; i < allEval.length; i++) {
+        const ev = allEval[i];
+        const o = ev.o;
+        if ((exRed && o.is_red_eye) || (org && o.origin !== org)) continue;
+        pool.push(ev);
+        if (VALID_MONTHS.has(o.depart_month)) validMonths.add(o.depart_month);
+        if (o.dest_country) validCountries.add(o.dest_country);
+        if (o.dest_city_name) {
+          citySet.add(o.dest_city_name);
+          const prevMin = cityMinPrice.get(o.dest_city_name);
+          if (prevMin === undefined || ev.price < prevMin) cityMinPrice.set(o.dest_city_name, ev.price);
+          if (o.dest_country) {
+            let cs = citiesByCountry.get(o.dest_country);
+            if (!cs) { cs = new Set(); citiesByCountry.set(o.dest_country, cs); }
+            cs.add(o.dest_city_name);
+          }
+        }
+        const sdKey = o._tm.sdKey;
+        let sdArr = sameDateMap.get(sdKey);
+        if (!sdArr) { sdArr = []; sameDateMap.set(sdKey, sdArr); }
+        sdArr.push(ev);
+      }
+      _cachedBasePool = pool;
+      const countryOrdered = COUNTRY_ORDER.filter((c) => validCountries.has(c)).concat(
+        Array.from(validCountries).filter((c) => !COUNTRY_ORDER.includes(c)).sort()
+      );
+      const cityOrder = Array.from(cityMinPrice.entries())
+        .sort((a, b) => a[1] - b[1])
+        .map((x) => x[0]);
+      _cachedPoolMeta = {
+        poolKey: key,
+        validMonths,
+        monthsSorted: Array.from(validMonths).sort(),
+        validCountries,
+        countryOrdered,
+        cityTotal: citySet.size,
+        citySet,
+        citiesByCountry,
+        cityOrder,
+        sameDateMap
+      };
       return _cachedBasePool;
     }
 
     function matchesDateFilter(o) {
-      if (state.month && !o.depart_date.startsWith(state.month + "-")) return false;
+      if (_monthSet.size && !_monthSet.has(o.depart_month)) return false;
       if (state.dateFrom && o.depart_date < state.dateFrom) return false;
       if (state.dateTo && o.depart_date > state.dateTo) return false;
       return true;
     }
     function getDatePool(pool) {
-      if (!state.month && !state.dateFrom && !state.dateTo) return pool;
+      if (!_monthSet.size && !state.dateFrom && !state.dateTo) return pool;
       return pool.filter((ev) => matchesDateFilter(ev.o));
     }
-    function formatMonthPillLabel(ym, prevYm) {
-      const y = ym.slice(0, 4);
-      const m = Number(ym.slice(5, 7));
-      return prevYm && prevYm.slice(0, 4) !== y ? `${y}/${m}月` : `${m}月`;
-    }
-    function formatDateScopeLabel() {
-      if (state.month) return state.month.replace("-", "/");
-      const fmtMd = (iso) => `${iso.slice(5, 7)}/${iso.slice(8, 10)}`;
-      if (state.dateFrom && state.dateTo) {
-        return state.dateFrom === state.dateTo ? fmtMd(state.dateFrom) : `${fmtMd(state.dateFrom)}～${fmtMd(state.dateTo)}`;
-      }
-      if (state.dateFrom) return `${fmtMd(state.dateFrom)} 起`;
-      if (state.dateTo) return `${fmtMd(state.dateTo)} 止`;
-      return "";
+    function isMonthChipPressed(ym) {
+      return ym ? _monthSet.has(ym) : (!_monthSet.size && !state.dateFrom && !state.dateTo);
     }
 
-    /* GSAP Dusk Editorial Motion Controller (graceful fallback when offline or prefers-reduced-motion) */
-    const Motion = (() => {
-      let enabled = false;
-      let finePointer = false;
-      let mm = null;
-      let heroPlayed = false;
-      let citiesRevealed = false;
-      let wellRevealed = false;
-      let currentHeroCity = "";
-      let refreshTimer = null;
-      let tipXTo = null;
-      let tipYTo = null;
+    function matchesContextFilters(ev, kw) {
+      const o = ev.o;
+      if (!matchesDateFilter(o)) return false;
+      if (state.country && o.dest_country !== state.country) return false;
+      if (state.city && o.dest_city_name !== state.city) return false;
+      if (state.holidayOpen && o.trip_category !== "holiday") return false;
+      if (state.holidayKeyword && !o.holiday_label.includes(state.holidayKeyword)) return false;
+      if (state.lowPtoOnly && o.pto_days > 2) return false;
+      if (state.longTripOnly && o.total_days < 5) return false;
+      if (state.starredOnly && !starredSet.has(o.deal_key)) return false;
+      if (state.airline && o.airline_name !== state.airline) return false;
+      if (state.carrier && o.carrier_type !== state.carrier) return false;
+      if (state.origin && o.origin !== state.origin) return false;
+      if (state.tierFilter === "S" && ev.tier !== "S") return false;
+      if (state.tierFilter === "SA" && ev.tier !== "S" && ev.tier !== "A") return false;
+      if (kw && !getSearchHay(o).includes(kw)) return false;
+      return true;
+    }
 
-      function hasGsap() {
-        return typeof window.gsap !== "undefined";
-      }
-
-      function scheduleRefresh() {
-        if (!enabled || !hasGsap() || typeof window.ScrollTrigger === "undefined") return;
-        clearTimeout(refreshTimer);
-        refreshTimer = setTimeout(() => window.ScrollTrigger.refresh(), 90);
-      }
-
-      function flashPrice(el, toVal, force = false) {
-        if (!el) return;
-        const target = Number(toVal) || 0;
-        const prev = Number(el.dataset.val);
-        el.dataset.val = String(target);
-        if (el._rollTween) {
-          el._rollTween.kill();
-          el._rollTween = null;
+    function applyTheme(theme, persist) {
+      const next = theme === "light" ? "light" : "dark";
+      runViewSwap(() => {
+        document.documentElement.dataset.theme = next;
+        if (persist) {
+          try { localStorage.setItem(THEME_STORAGE_KEY, next); } catch (_) {}
         }
-        el.textContent = fmtDollar(target);
-        if (!enabled || !hasGsap() || (!force && prev === target)) return;
-        window.gsap.fromTo(
-          el,
-          { autoAlpha: 0.45 },
-          { autoAlpha: 1, duration: 0.18, ease: "power2.out", clearProps: "opacity,visibility", overwrite: "auto" }
-        );
-      }
-
-      function rollNumber(el, fromVal, toVal, duration = 0.55) {
-        if (!el) return;
-        const target = Number(toVal) || 0;
-        const start = Number.isFinite(fromVal) ? fromVal : Math.round(target * 0.86);
-        el.dataset.val = String(target);
-        if (!enabled || !hasGsap() || start === target) {
-          el.textContent = fmtDollar(target);
-          return;
+        if (next === "dark") initAmbientPhoto();
+        try {
+          _shimmerColor = getComputedStyle(document.documentElement).getPropertyValue("--color-shimmer").trim() || "rgba(218, 178, 108, 0.22)";
+        } catch (_) {}
+        const btn = el("btn-theme");
+        if (btn) {
+          const isDark = next === "dark";
+          btn.setAttribute("aria-pressed", String(isDark));
+          btn.innerHTML = `${themeIcon(isDark)}<span>${isDark ? "深色模式" : "淺色模式"}</span>`;
         }
-        if (el._rollTween) el._rollTween.kill();
-        const counter = { val: start };
-        el._rollTween = window.gsap.to(counter, {
-          val: target,
-          duration,
-          ease: "power2.out",
-          onUpdate: () => {
-            el.textContent = fmtDollar(Math.round(counter.val));
-          },
-          onComplete: () => {
-            el.textContent = fmtDollar(target);
-          }
-        });
+      }, persist);
+    }
+
+    function setDrawerState(drawerEl, isOpen) {
+      if (!drawerEl) return;
+      drawerEl.classList.toggle("is-open", isOpen);
+      drawerEl.inert = !isOpen;
+    }
+
+    function setSheetBackgroundInert(isInert) {
+      document.querySelectorAll("a.skip-link, header.masthead, section.gallery-hero, .filter-toolbar, .index-panel, footer.credits, #back-top").forEach((node) => {
+        node.inert = isInert;
+      });
+    }
+
+    function syncMobileSheetState() {
+      const rail = el("folio-rail");
+      const backdrop = el("sheet-backdrop");
+      if (!rail || !backdrop) return;
+      if (!mobileMq.matches) {
+        mobileSheetOpen = false;
+        rail.classList.remove("is-sheet-open");
+        backdrop.classList.remove("is-open");
+        document.documentElement.classList.remove("sheet-locked");
+        document.body.classList.remove("sheet-locked");
+        rail.removeAttribute("role");
+        rail.removeAttribute("aria-modal");
+        rail.inert = false;
+        setSheetBackgroundInert(false);
+        return;
       }
-
-      function init() {
-        const backToTopBtn = document.getElementById("back-to-top");
-        if (backToTopBtn) {
-          backToTopBtn.addEventListener("click", () => {
-            window.scrollTo({ top: 0, behavior: enabled ? "smooth" : "auto" });
-          });
-        }
-
-        if (!hasGsap()) return;
-        const gsap = window.gsap;
-        const hasST = typeof window.ScrollTrigger !== "undefined";
-        if (hasST) {
-          gsap.registerPlugin(window.ScrollTrigger);
-          window.ScrollTrigger.config({ ignoreMobileResize: true });
-        }
-        gsap.defaults({ ease: "power3.out" });
-
-        mm = gsap.matchMedia();
-        mm.add(
-          {
-            isDesktop: "(min-width: 800px)",
-            isMobile: "(max-width: 799px)",
-            hasFinePointer: "(hover: hover) and (pointer: fine)",
-            reduceMotion: "(prefers-reduced-motion: reduce)"
-          },
-          (context) => {
-            const { isDesktop, hasFinePointer, reduceMotion } = context.conditions;
-            enabled = !reduceMotion;
-            finePointer = hasFinePointer && !reduceMotion;
-            const cleanups = [];
-
-            if (reduceMotion) {
-              gsap.set(".hero-copy > *, .glass-panel, #hero-grid .glass-row, #city-strip .dc-card, .bone-well", {
-                clearProps: "all"
-              });
-              return () => {};
-            }
-
-            // 1. Top scroll progress hairline
-            if (hasST) {
-              gsap.to("#scroll-progress", {
-                scaleX: 1,
-                ease: "none",
-                scrollTrigger: {
-                  trigger: document.body,
-                  start: "top top",
-                  end: "bottom bottom",
-                  scrub: 0.15
-                }
-              });
-
-              // 2. Hero backdrop parallax on desktop
-              if (isDesktop) {
-                gsap.to(["#hero-backdrop", "#hero-backdrop-alt"], {
-                  yPercent: 10,
-                  ease: "none",
-                  scrollTrigger: {
-                    trigger: ".dusk-hero",
-                    start: "top top",
-                    end: "bottom top",
-                    scrub: 0.6
-                  }
-                });
-              }
-
-              // 3. Back-to-top smoked-glass pill
-              if (backToTopBtn) {
-                gsap.set(backToTopBtn, { autoAlpha: 0, y: 12, scale: 0.94 });
-                window.ScrollTrigger.create({
-                  start: 460,
-                  end: "max",
-                  onEnter: () => {
-                    backToTopBtn.classList.add("is-visible");
-                    gsap.to(backToTopBtn, {
-                      autoAlpha: 1,
-                      y: 0,
-                      scale: 1,
-                      duration: 0.32,
-                      ease: "power3.out",
-                      overwrite: "auto"
-                    });
-                  },
-                  onLeaveBack: () => {
-                    backToTopBtn.classList.remove("is-visible");
-                    gsap.to(backToTopBtn, {
-                      autoAlpha: 0,
-                      y: 12,
-                      scale: 0.94,
-                      duration: 0.22,
-                      ease: "power2.in",
-                      overwrite: "auto"
-                    });
-                  }
-                });
-              }
-            }
-
-            // 4. Choreographed Hero Entrance Timeline (once per page load)
-            if (!heroPlayed) {
-              heroPlayed = true;
-              const tl = gsap.timeline({ defaults: { ease: "power3.out" } });
-              tl.addLabel("intro", 0)
-                .from("#hero-backdrop", {
-                  scale: 1.07,
-                  duration: 1.35,
-                  ease: "power2.out",
-                  clearProps: "scale"
-                }, "intro")
-                .from(".hero-copy > *", {
-                  y: 18,
-                  autoAlpha: 0,
-                  duration: 0.62,
-                  stagger: 0.07,
-                  clearProps: "transform,opacity,visibility"
-                }, "intro")
-                .addLabel("panel", "intro+=0.14")
-                .from("#glass-panel", {
-                  y: 22,
-                  scale: 0.985,
-                  autoAlpha: 0,
-                  duration: 0.68,
-                  clearProps: "transform,opacity,visibility"
-                }, "panel")
-                .addLabel("rows", "panel+=0.16")
-                .from("#hero-grid .glass-row", {
-                  y: 14,
-                  autoAlpha: 0,
-                  duration: 0.48,
-                  stagger: 0.08,
-                  clearProps: "transform,opacity,visibility"
-                }, "rows");
-
-              document.querySelectorAll("#hero-grid .gr-price").forEach((el) => {
-                const target = Number(el.dataset.val) || 0;
-                if (target > 0) rollNumber(el, Math.round(target * 0.84), target, 0.72);
-              });
-            }
-
-            // 5. Smoked-glass cursor spotlight (quickTo for 60fps zero-alloc tracking)
-            const panel = document.getElementById("glass-panel");
-            const spot = document.getElementById("glass-spotlight");
-            if (panel && spot && finePointer) {
-              const xTo = gsap.quickTo(spot, "x", { duration: 0.42, ease: "power3.out" });
-              const yTo = gsap.quickTo(spot, "y", { duration: 0.42, ease: "power3.out" });
-              const onEnter = (e) => {
-                const r = panel.getBoundingClientRect();
-                gsap.set(spot, { x: e.clientX - r.left, y: e.clientY - r.top });
-                gsap.to(spot, { opacity: 1, duration: 0.28, ease: "power2.out", overwrite: "auto" });
-              };
-              const onMove = (e) => {
-                const r = panel.getBoundingClientRect();
-                xTo(e.clientX - r.left);
-                yTo(e.clientY - r.top);
-              };
-              const onLeave = () => {
-                gsap.to(spot, { opacity: 0, duration: 0.36, ease: "power2.out", overwrite: "auto" });
-              };
-              panel.addEventListener("pointerenter", onEnter);
-              panel.addEventListener("pointermove", onMove);
-              panel.addEventListener("pointerleave", onLeave);
-              cleanups.push(() => {
-                panel.removeEventListener("pointerenter", onEnter);
-                panel.removeEventListener("pointermove", onMove);
-                panel.removeEventListener("pointerleave", onLeave);
-              });
-            }
-
-            // 6. City Photo Strip scroll reveal (once)
-            if (hasST && !citiesRevealed) {
-              citiesRevealed = true;
-              gsap.from(".cities-band .band-head", {
-                y: 14,
-                autoAlpha: 0,
-                duration: 0.5,
-                clearProps: "transform,opacity,visibility",
-                scrollTrigger: { trigger: ".cities-band", start: "top 92%", once: true }
-              });
-              cityRevealTween = gsap.from("#city-strip .dc-card", {
-                y: 24,
-                scale: 0.97,
-                autoAlpha: 0,
-                duration: 0.58,
-                stagger: 0.055,
-                ease: "power3.out",
-                clearProps: "transform,opacity,visibility",
-                scrollTrigger: { trigger: "#city-strip", start: "top 90%", once: true },
-                onComplete: () => { cityRevealTween = null; }
-              });
-            }
-
-            // 7. Bone Well Flight Explorer scroll reveal (once)
-            if (hasST && !wellRevealed) {
-              wellRevealed = true;
-              gsap.from(".bone-well", {
-                y: 20,
-                autoAlpha: 0,
-                duration: 0.62,
-                clearProps: "transform,opacity,visibility",
-                scrollTrigger: { trigger: ".bone-well", start: "top 94%", once: true }
-              });
-            }
-
-            bindHeroRows();
-            bindCityCards();
-
-            return () => {
-              unbindCityCards();
-              cleanups.forEach((fn) => fn());
-            };
-          }
-        );
-      }
-
-      function bindHeroRows() {
-        // 分隔線列 hover 已由 CSS 微亮背景處理，不另加位移避免分隔線錯位
-      }
-
-      function animateHeroUpdate(prevPrices) {
-        bindHeroRows();
-        if (!enabled || !hasGsap()) return;
-        const rows = document.querySelectorAll("#hero-grid .glass-row");
-        if (!rows.length) return;
-        const gsap = window.gsap;
-        gsap.fromTo(
-          rows,
-          { y: 6, autoAlpha: 0.55 },
-          {
-            y: 0,
-            autoAlpha: 1,
-            duration: 0.22,
-            stagger: 0.035,
-            ease: "power2.out",
-            clearProps: "transform,opacity,visibility",
-            overwrite: "auto"
-          }
-        );
-        document.querySelectorAll("#hero-grid .gr-price").forEach((el, idx) => {
-          const target = Number(el.dataset.val) || 0;
-          if (target > 0 && prevPrices[idx] !== target) flashPrice(el, target, true);
-        });
-      }
-
-      let cityRevealTween = null;
-
-      function hideHeroAlt(alt) {
-        if (enabled && hasGsap()) {
-          window.gsap.to(alt, { autoAlpha: 0, duration: 0.55, ease: "power2.out", overwrite: "auto" });
-        } else {
-          alt.style.opacity = "0";
-          alt.style.visibility = "hidden";
-        }
-      }
-
-      function setHeroCity(city) {
-        if (city === currentHeroCity) return;
-        currentHeroCity = city;
-        const alt = document.getElementById("hero-backdrop-alt");
-        if (!alt) return;
-
-        if (!city || !CITY_PHOTOS[city]) {
-          hideHeroAlt(alt);
-          return;
-        }
-
-        const photoUrl = safeUrl(CITY_PHOTOS[city].url);
-        if (photoUrl === "#") {
-          hideHeroAlt(alt);
-          return;
-        }
-        const img = new Image();
-        img.referrerPolicy = "no-referrer";
-        img.onload = () => {
-          if (currentHeroCity !== city) return;
-          alt.style.backgroundImage = `url("${photoUrl.replace(/\\/g, "\\\\").replace(/"/g, '\\"')}")`;
-          if (enabled && hasGsap()) {
-            window.gsap.fromTo(
-              alt,
-              { autoAlpha: 0, scale: 1.05 },
-              { autoAlpha: 1, scale: 1.0, duration: 0.72, ease: "power2.out", overwrite: "auto" }
-            );
-          } else {
-            alt.style.opacity = "1";
-            alt.style.visibility = "visible";
-          }
-        };
-        img.onerror = () => {
-          if (currentHeroCity !== city) return;
-          hideHeroAlt(alt);
-        };
-        img.src = photoUrl;
-      }
-
-      function unbindCityCards() {
-        document.querySelectorAll("#city-strip .dc-card").forEach((card) => {
-          if (card._motionAc) {
-            card._motionAc.abort();
-            delete card._motionAc;
-            delete card.dataset.motionBound;
-          }
-        });
-      }
-
-      function bindCityCards() {
-        if (!finePointer || !hasGsap()) return;
-        const gsap = window.gsap;
-        const stripNode = document.getElementById("city-strip");
-        const isDraggingStrip = () => Boolean(stripNode && stripNode.classList.contains("is-dragging"));
-        document.querySelectorAll("#city-strip .dc-card").forEach((card) => {
-          if (card.dataset.motionBound) return;
-          card.dataset.motionBound = "1";
-          const ac = typeof AbortController !== "undefined" ? new AbortController() : null;
-          if (ac) card._motionAc = ac;
-          const sigOpt = ac ? { signal: ac.signal } : undefined;
-          const img = card.querySelector("img");
-          const content = card.querySelector(".dc-content");
-          const glare = card.querySelector(".dc-glare");
-
-          const rotXTo = gsap.quickTo(card, "rotationX", { duration: 0.35, ease: "power3.out" });
-          const rotYTo = gsap.quickTo(card, "rotationY", { duration: 0.35, ease: "power3.out" });
-          const glareXTo = glare ? gsap.quickTo(glare, "x", { duration: 0.28, ease: "power3.out" }) : null;
-          const glareYTo = glare ? gsap.quickTo(glare, "y", { duration: 0.28, ease: "power3.out" }) : null;
-
-          card.addEventListener("pointerenter", (e) => {
-            if (!finePointer || isDraggingStrip()) return;
-            gsap.set(card, { transformPerspective: 800 });
-            gsap.to(card, { y: -4, duration: 0.3, ease: "power2.out", overwrite: "auto" });
-            if (img) gsap.to(img, { scale: 1.08, duration: 0.55, ease: "power2.out", overwrite: "auto" });
-            if (content) gsap.to(content, { y: -4, duration: 0.32, ease: "power2.out", overwrite: "auto" });
-            if (glare) {
-              const r = card.getBoundingClientRect();
-              gsap.set(glare, { x: e.clientX - r.left, y: e.clientY - r.top });
-              gsap.to(glare, { opacity: 1, duration: 0.25, overwrite: "auto" });
-            }
-          }, sigOpt);
-
-          card.addEventListener("pointermove", (e) => {
-            if (!finePointer || isDraggingStrip()) return;
-            const r = card.getBoundingClientRect();
-            const px = (e.clientX - r.left) / r.width;
-            const py = (e.clientY - r.top) / r.height;
-            rotYTo((px - 0.5) * 8);
-            rotXTo((0.5 - py) * 8);
-            if (glareXTo && glareYTo) {
-              glareXTo(e.clientX - r.left);
-              glareYTo(e.clientY - r.top);
-            }
-          }, sigOpt);
-
-          card.addEventListener("pointerleave", () => {
-            if (!finePointer || !hasGsap()) return;
-            gsap.to(card, {
-              y: 0,
-              rotationX: 0,
-              rotationY: 0,
-              duration: 0.48,
-              ease: "power3.out",
-              overwrite: "auto"
-            });
-            if (img) gsap.to(img, { scale: 1, duration: 0.5, ease: "power3.out", overwrite: "auto" });
-            if (content) gsap.to(content, { y: 0, duration: 0.36, ease: "power3.out", overwrite: "auto" });
-            if (glare) gsap.to(glare, { opacity: 0, duration: 0.3, overwrite: "auto" });
-          }, sigOpt);
-        });
-      }
-
-      function settleCityCards() {
-        if (!hasGsap()) return;
-        // 僅於初次捲動進場動畫尚未完成時立刻收尾（kill(false, true) 保留 tween 讓 progress(1) 生效，不誤殺 hover quickTo）
-        if (cityRevealTween) {
-          const tween = cityRevealTween;
-          cityRevealTween = null;
-          if (tween.scrollTrigger) tween.scrollTrigger.kill(false, true);
-          tween.progress(1).kill();
-        }
-        window.gsap.set("#city-strip .dc-card", { clearProps: "opacity,visibility" });
-      }
-
-      function pulseCityCard(card) {
-        if (!finePointer || !enabled || !hasGsap() || !card) return;
-        window.gsap.fromTo(
-          card,
-          { scale: 0.96 },
-          { scale: 1, duration: 0.34, ease: "back.out(2.0)", clearProps: "scale", overwrite: "auto" }
-        );
-      }
-
-      let scrollTween = null;
-
-      function cancelAutoScroll() {
-        if (scrollTween) {
-          scrollTween.kill();
-          scrollTween = null;
-        }
-      }
-
-      function revealWellNow() {
-        const well = document.getElementById("flight-explorer");
-        if (!well) return;
-        if (hasGsap()) {
-          window.gsap.killTweensOf(well);
-          window.gsap.set(well, { clearProps: "transform,opacity,visibility" });
-        }
-      }
-
-      function scrollToWellOnMobile() {
-        if (!window.matchMedia("(max-width: 52rem)").matches) return;
-        const well = document.getElementById("flight-explorer");
-        if (!well) return;
-        cancelAutoScroll();
-        clearTimeout(refreshTimer);
-        revealWellNow();
-        requestAnimationFrame(() => {
-          const targetY = Math.max(0, window.scrollY + well.getBoundingClientRect().top - 12);
-          if (!enabled || !hasGsap()) {
-            window.scrollTo(0, targetY);
-            return;
-          }
-          const proxy = { y: window.scrollY };
-          const stopOnInput = () => cancelAutoScroll();
-          window.addEventListener("touchstart", stopOnInput, { once: true, passive: true });
-          window.addEventListener("wheel", stopOnInput, { once: true, passive: true });
-          scrollTween = window.gsap.to(proxy, {
-            y: targetY,
-            duration: 0.56,
-            ease: "power3.out",
-            onUpdate: () => window.scrollTo(0, proxy.y),
-            onComplete: () => {
-              window.removeEventListener("touchstart", stopOnInput);
-              window.removeEventListener("wheel", stopOnInput);
-              scrollTween = null;
-              scheduleRefresh();
-            }
-          });
-        });
-      }
-
-      function setDrawerInstant(el, open) {
-        if (!el) return;
-        if (hasGsap()) {
-          window.gsap.killTweensOf(el);
-          window.gsap.set(el, { clearProps: "all" });
-        }
-        el.classList.toggle("hidden", !open);
-      }
-
-      function toggleDrawer(el, open, onOpened) {
-        if (!el) return;
-        if (!enabled || !hasGsap()) {
-          el.classList.toggle("hidden", !open);
-          if (open && onOpened) onOpened();
-          return;
-        }
-        const gsap = window.gsap;
-        gsap.killTweensOf(el);
-        if (open) {
-          el.classList.remove("hidden");
-          gsap.set(el, { visibility: "visible" });
-          if (onOpened) onOpened();
-          gsap.fromTo(
-            el,
-            { opacity: 0, y: -10, clipPath: "inset(0% 0% 100% 0% round 12px)" },
-            {
-              opacity: 1,
-              y: 0,
-              clipPath: "inset(0% 0% 0% 0% round 12px)",
-              duration: 0.36,
-              ease: "power3.out",
-              clearProps: "transform,clipPath,opacity,visibility",
-              onComplete: scheduleRefresh
-            }
-          );
-        } else {
-          if (el.classList.contains("hidden")) return;
-          gsap.to(el, {
-            autoAlpha: 0,
-            y: -8,
-            clipPath: "inset(0% 0% 100% 0% round 12px)",
-            duration: 0.22,
-            ease: "power2.in",
-            onComplete: () => {
-              el.classList.add("hidden");
-              gsap.set(el, { clearProps: "all" });
-              scheduleRefresh();
-            }
-          });
-        }
-      }
-
-      function animateTableRows(tbody, expandedGroupKey) {
-        if (!enabled || !hasGsap() || !tbody) return;
-        const gsap = window.gsap;
-        if (expandedGroupKey) {
-          const children = Array.from(tbody.querySelectorAll("tr.child-row")).filter(
-            (tr) => tr.dataset.parentGroup === expandedGroupKey
-          );
-          if (children.length) {
-            gsap.fromTo(
-              children.slice(0, 16),
-              { y: -8, autoAlpha: 0 },
-              {
-                y: 0,
-                autoAlpha: 1,
-                duration: 0.28,
-                stagger: 0.028,
-                ease: "power2.out",
-                clearProps: "transform,opacity,visibility",
-                overwrite: "auto"
-              }
-            );
-          }
-          scheduleRefresh();
-          return;
-        }
-        const rows = Array.from(tbody.querySelectorAll("tr")).slice(0, 18);
-        if (!rows.length) return;
-        gsap.fromTo(
-          rows,
-          { y: 10, autoAlpha: 0 },
-          {
-            y: 0,
-            autoAlpha: 1,
-            duration: 0.32,
-            stagger: 0.018,
-            ease: "power2.out",
-            clearProps: "transform,opacity,visibility",
-            overwrite: "auto"
-          }
-        );
-        scheduleRefresh();
-      }
-
-      function popStar(btn) {
-        if (!enabled || !hasGsap() || !btn) return;
-        const gsap = window.gsap;
-        const svg = btn.querySelector("svg");
-        if (svg) {
-          gsap.fromTo(
-            svg,
-            { scale: 0.68, rotation: -16 },
-            { scale: 1, rotation: 0, duration: 0.42, ease: "back.out(2.6)", clearProps: "transform" }
-          );
-        }
-        const starChip = document.getElementById("btn-starred-only");
-        if (starChip) {
-          gsap.fromTo(
-            starChip,
-            { scale: 1.05 },
-            { scale: 1, duration: 0.28, ease: "power2.out", clearProps: "transform" }
-          );
-        }
-      }
-
-      function pulseStatus(el) {
-        if (!enabled || !hasGsap() || !el) return;
-        window.gsap.fromTo(
-          el,
-          { autoAlpha: 0.45, y: -3 },
-          { autoAlpha: 1, y: 0, duration: 0.28, ease: "power2.out", clearProps: "transform,opacity,visibility" }
-        );
-      }
-
-      function animateTrendChart(svg, plotW) {
-        if (!enabled || !hasGsap() || !svg) return;
-        const gsap = window.gsap;
-        const tl = gsap.timeline();
-        const holBands = svg.querySelectorAll(".chart-hol-band");
-        const clipRect = svg.querySelector("#trend-clip-rect");
-        const markers = svg.querySelectorAll(".pt-marker");
-
-        if (holBands.length) {
-          tl.fromTo(holBands, { opacity: 0 }, { opacity: 1, duration: 0.36, stagger: 0.03, ease: "power2.out" }, 0);
-        }
-        if (clipRect) {
-          tl.fromTo(clipRect, { attr: { width: 0 } }, { attr: { width: plotW }, duration: 0.82, ease: "power2.inOut" }, 0.04);
-        }
-        if (markers.length) {
-          tl.fromTo(
-            markers,
-            { scale: 0, autoAlpha: 0, transformOrigin: "50% 50%" },
-            {
-              scale: 1,
-              autoAlpha: 1,
-              duration: 0.34,
-              stagger: { amount: 0.34, from: "start" },
-              ease: "back.out(1.7)"
-            },
-            0.22
-          );
-        }
-      }
-
-      function moveChartTooltip(tooltip, x, y, wasVisible) {
-        if (!tooltip) return;
-        if (!enabled || !hasGsap()) {
-          tooltip.style.transform = `translate3d(${x}px, ${y}px, 0)`;
-          tooltip.classList.add("visible");
-          return;
-        }
-        const gsap = window.gsap;
-        if (!tipXTo || !tipYTo) {
-          tipXTo = gsap.quickTo(tooltip, "x", { duration: 0.2, ease: "power3.out" });
-          tipYTo = gsap.quickTo(tooltip, "y", { duration: 0.2, ease: "power3.out" });
-        }
-        if (!wasVisible) {
-          gsap.set(tooltip, { x, y });
-          tooltip.classList.add("visible");
-          gsap.fromTo(
-            tooltip,
-            { autoAlpha: 0, scale: 0.95 },
-            { autoAlpha: 1, scale: 1, duration: 0.2, ease: "power2.out", overwrite: "auto" }
-          );
-        } else {
-          tipXTo(x);
-          tipYTo(y);
-        }
-      }
-
-      function hideChartTooltip(tooltip) {
-        if (!tooltip) return;
-        tooltip.classList.remove("visible");
-        if (enabled && hasGsap()) {
-          window.gsap.to(tooltip, { autoAlpha: 0, scale: 0.96, duration: 0.16, ease: "power2.in", overwrite: "auto" });
-        }
-      }
-
-      function hoverChartMarker(el, active) {
-        if (!enabled || !hasGsap() || !el) return;
-        window.gsap.to(el, {
-          scale: active ? 1.55 : 1,
-          transformOrigin: "50% 50%",
-          duration: active ? 0.2 : 0.24,
-          ease: active ? "back.out(2.2)" : "power2.out",
-          overwrite: "auto"
-        });
-      }
-
-      return {
-        init,
-        flashPrice,
-        rollNumber,
-        bindHeroRows,
-        animateHeroUpdate,
-        setHeroCity,
-        bindCityCards,
-        settleCityCards,
-        pulseCityCard,
-        revealWellNow,
-        scrollToWellOnMobile,
-        setDrawerInstant,
-        toggleDrawer,
-        animateTableRows,
-        popStar,
-        pulseStatus,
-        animateTrendChart,
-        moveChartTooltip,
-        hideChartTooltip,
-        hoverChartMarker,
-        scheduleRefresh
-      };
-    })();
-
-    let _isBooted = false;
-    let _renderedCityOrderKey = "";
-
-    /* Hero & Mirrored Well Toggles */
-    const btnBaggage = document.getElementById("btn-baggage");
-    const wellBtnBaggage = document.getElementById("well-btn-baggage");
-    const btnNoRedEye = document.getElementById("btn-no-redeye");
-    const wellBtnNoRedEye = document.getElementById("well-btn-no-redeye");
-
-    function syncGlobalModeUi() {
-      const bagLabel = state.includeBaggage
-        ? `含 20kg 行李實付 (+${BAGGAGE_FEE.toLocaleString("zh-TW")})`
-        : "不含行李價";
-      const priceWord = state.includeBaggage ? "實付價" : "不含行李價";
-      btnBaggage.setAttribute("aria-pressed", String(state.includeBaggage));
-      btnBaggage.textContent = state.includeBaggage ? bagLabel : "目前顯示：不含行李價 (點此加行李)";
-      if (wellBtnBaggage) {
-        wellBtnBaggage.setAttribute("aria-pressed", String(state.includeBaggage));
-        wellBtnBaggage.setAttribute("aria-label", `目前計價方式：${bagLabel}，點擊切換含行李與不含行李價`);
-        wellBtnBaggage.innerHTML = `${esc(bagLabel)} <span class="mode-act">切換</span>`;
-      }
-      btnNoRedEye.setAttribute("aria-pressed", String(state.excludeRedEye));
-      if (wellBtnNoRedEye) {
-        const redeyeLabel = state.excludeRedEye ? "已排除紅眼" : "含紅眼班機";
-        wellBtnNoRedEye.setAttribute("aria-pressed", String(state.excludeRedEye));
-        wellBtnNoRedEye.setAttribute("aria-label", `目前紅眼過濾：${redeyeLabel}，點擊切換是否排除紅眼班機`);
-        wellBtnNoRedEye.innerHTML = `${redeyeLabel} <span class="mode-act">切換</span>`;
-      }
-      const metaRedEye = document.getElementById("hero-meta-redeye");
-      if (metaRedEye) metaRedEye.textContent = state.excludeRedEye ? " ｜ 已排除紅眼班機" : " ｜ 含紅眼班機";
-      const priceColLabel = document.getElementById("price-col-label");
-      if (priceColLabel) priceColLabel.textContent = priceWord;
-      const mobileSort = document.getElementById("mobile-sort");
-      if (mobileSort) {
-        const ascOpt = mobileSort.querySelector('option[value="price:asc"]');
-        const descOpt = mobileSort.querySelector('option[value="price:desc"]');
-        if (ascOpt) ascOpt.textContent = `${priceWord} 低→高`;
-        if (descOpt) descOpt.textContent = `${priceWord} 高→低`;
-      }
-      const statusHint = document.getElementById("well-status-hint");
-      if (statusHint) {
-        statusHint.textContent = state.includeBaggage
-          ? "點擊星號可收藏比價 · 點擊訂票將前往外站查詢即時票價，廉航實付價含 20kg 托運預估"
-          : "點擊星號可收藏比價 · 點擊訂票將前往外站查詢即時票價，目前顯示不含行李價";
+      rail.classList.toggle("is-sheet-open", mobileSheetOpen);
+      backdrop.classList.toggle("is-open", mobileSheetOpen);
+      document.documentElement.classList.toggle("sheet-locked", mobileSheetOpen);
+      document.body.classList.toggle("sheet-locked", mobileSheetOpen);
+      if (mobileSheetOpen) {
+        rail.setAttribute("role", "dialog");
+        rail.setAttribute("aria-modal", "true");
+        rail.inert = false;
+        setSheetBackgroundInert(true);
+        const bodyEl = el("sheet-body");
+        if (bodyEl) bodyEl.scrollTop = 0;
+      } else {
+        rail.removeAttribute("role");
+        rail.removeAttribute("aria-modal");
+        rail.inert = true;
+        setSheetBackgroundInert(false);
       }
     }
 
-    function toggleBaggageMode() {
-      state.includeBaggage = !state.includeBaggage;
-      syncGlobalModeUi();
-      state.page = 1;
-      renderAll({ animateHero: true, animateRows: true });
-    }
-    function toggleRedEyeMode() {
-      state.excludeRedEye = !state.excludeRedEye;
-      syncGlobalModeUi();
-      state.page = 1;
-      renderAll({ animateHero: true, animateRows: true });
+    function openMobileSheet(triggerEl) {
+      if (!mobileMq.matches) return;
+      if (triggerEl) lastSheetTrigger = triggerEl;
+      mobileSheetOpen = true;
+      syncMobileSheetState();
+      const closeBtn = el("sheet-close");
+      if (closeBtn) closeBtn.focus({ preventScroll: true });
     }
 
-    btnBaggage.addEventListener("click", toggleBaggageMode);
-    if (wellBtnBaggage) wellBtnBaggage.addEventListener("click", toggleBaggageMode);
-    btnNoRedEye.addEventListener("click", toggleRedEyeMode);
-    if (wellBtnNoRedEye) wellBtnNoRedEye.addEventListener("click", toggleRedEyeMode);
+    function closeMobileSheet() {
+      if (!mobileSheetOpen) return;
+      mobileSheetOpen = false;
+      syncMobileSheetState();
+      if (lastSheetTrigger && document.body.contains(lastSheetTrigger)) {
+        lastSheetTrigger.focus({ preventScroll: true });
+      }
+    }
+
+    function returnSelectionKey(o) {
+      return `${o.deal_key}|${o.depart_time || ""}`;
+    }
+
+    function getSelectedReturn(o) {
+      const opts = (o && Array.isArray(o.return_options)) ? o.return_options : [];
+      if (!opts.length) return null;
+      const pickedId = selectedReturnByDeal.get(returnSelectionKey(o));
+      return opts.find((x) => x.id === pickedId) || opts.find((x) => x.is_base) || opts[0];
+    }
+
+    function initAmbientPhoto() {
+      if (_ambientLoaded || document.documentElement.dataset.theme === "light") return;
+      const bgEl = el("ambient-bg");
+      const rawUrl = (CITY_PHOTOS["東京"] && CITY_PHOTOS["東京"].url) || HERO_FALLBACK_PHOTO;
+      const photoUrl = safeUrl(rawUrl);
+      if (!bgEl || photoUrl === "#") return;
+      _ambientLoaded = true;
+      bgEl.style.backgroundImage = `url("${safeCssUrl(photoUrl)}")`;
+    }
 
     function renderStaleNotice() {
-      const badge = document.getElementById("stale-badge");
+      const badge = el("stale-badge");
       if (!badge || !PAYLOAD.generated_at_iso) return;
       const parsed = Date.parse(PAYLOAD.generated_at_iso);
       if (!Number.isFinite(parsed)) return;
@@ -2998,649 +3136,43 @@ details.threshold-drawer .table-scroll { overflow-x: auto; }
       }
     }
 
-    /* Smoked Glass Top-3 Panel */
-    function renderHeroSteals(pool, animate = false) {
-      const prevPrices = Array.from(document.querySelectorAll("#hero-grid .gr-price")).map((el) =>
-        Number(el.dataset.val)
-      );
-      const dealsPool = pool.filter((e) => e.isValueDeal);
-      const sourcePool = dealsPool.length ? dealsPool : pool;
-      const hasDeals = dealsPool.length > 0;
-      document.getElementById("hero-mode-hint").textContent = state.includeBaggage
-        ? `廉航含行李 +${BAGGAGE_FEE.toLocaleString("zh-TW")}`
-        : "不含行李價";
+    function updateStarCount() {
+      let n = 0;
+      starredSet.forEach((k) => { if (VALID_DEAL_KEYS.has(k)) n++; });
+      setText(el("star-count"), String(n));
+    }
 
-      const used = new Set();
-      const usedCities = new Set();
-      const picks = [];
-      const addPick = (tag, ev) => {
-        picks.push({ tag, ev, primary: picks.length === 0 });
-        used.add(ev.o.deal_key);
-        if (ev.o.dest_city_name) usedCities.add(ev.o.dest_city_name);
-      };
-
-      const invPool = sourcePool.filter((e) => e.isInv);
-      if (invPool.length) {
-        invPool.sort((a, b) => (Number(a.o.is_red_eye) - Number(b.o.is_red_eye)) || (b.invDiff - a.invDiff) || (a.price - b.price));
-        const p = invPool[0];
-        const target = p.o.min_lcc_airline || "廉航";
-        addPick(`傳航比${target}省 ${fmtDollar(p.invDiff)}`, p);
-      }
-
-      const holPool = sourcePool.filter((e) => !used.has(e.o.deal_key) && e.o.trip_category === "holiday" && e.o.pto_days <= 2);
-      if (holPool.length) {
-        holPool.sort((a, b) => (Number(a.o.is_red_eye) - Number(b.o.is_red_eye)) || (a.tierRank - b.tierRank) || (b.savePct - a.savePct) || (a.price - b.price));
-        const p = holPool[0];
-        const hShort = p.o.holiday_label.replace(/（\d+天）/, "");
-        addPick(`${hShort} 請\u00A0${p.o.pto_days}\u00A0休\u00A0${p.o.total_days}`, p);
-      }
-
-      const cleanPool = sourcePool.filter((e) => !used.has(e.o.deal_key) && !e.o.is_red_eye);
-      const rest = cleanPool.length ? cleanPool : sourcePool.filter((e) => !used.has(e.o.deal_key));
-      if (rest.length) {
-        rest.sort((a, b) => (a.tierRank - b.tierRank) || (b.savePct - a.savePct) || (a.price - b.price));
-        addPick(hasDeals ? (cleanPool.length ? "免紅眼破盤低價" : "全場最低") : "本場參考最低", rest[0]);
-      }
-
-      // 少於 3 張時自候選池遞補至多 3 張（優先不同城市，其次依評級與省幅排序）
-      if (picks.length < 3) {
-        const remaining = sourcePool
-          .filter((e) => !used.has(e.o.deal_key))
-          .sort((a, b) => (Number(a.o.is_red_eye) - Number(b.o.is_red_eye)) || (a.tierRank - b.tierRank) || (b.savePct - a.savePct) || (a.price - b.price));
-        while (picks.length < 3 && remaining.length) {
-          let idx = remaining.findIndex((e) => !usedCities.has(e.o.dest_city_name));
-          if (idx === -1) idx = 0;
-          const ev = remaining.splice(idx, 1)[0];
-          let tag = "參考低價";
-          if (hasDeals) {
-            if (ev.o.is_historical_low_90d) tag = "90天新低";
-            else if (ev.o.is_single_day_plunge) tag = `單日跳水 -${fmtDollar(ev.o.single_day_drop_twd)}`;
-            else if (ev.tier === "S") tag = "必搶精選";
-            else tag = "高性價比低價";
-          }
-          addPick(tag, ev);
+    function toggleStar(key, btnEl) {
+      const nowStarred = !starredSet.has(key);
+      if (nowStarred) starredSet.add(key);
+      else starredSet.delete(key);
+      _starVersion++;
+      try { localStorage.setItem(STAR_STORAGE_KEY, JSON.stringify(Array.from(starredSet))); } catch (_) {}
+      updateStarCount();
+      if (state.starredOnly) {
+        let focusRestore = null;
+        if (btnEl && btnEl.closest("#index-list")) {
+          const allBtns = Array.from(document.querySelectorAll("#index-list .star-btn"));
+          focusRestore = { type: "star", key, index: allBtns.indexOf(btnEl) };
         }
-      }
-
-      const panelTitle = picks.length === 0
-        ? "暫無符合條件的推薦班次"
-        : (hasDeals ? `本期 ${picks.length} 張必搶神票` : `暫無達標特價 · 參考最低 ${picks.length} 筆`);
-      document.getElementById("hero-panel-title").textContent = panelTitle;
-      const glassPanel = document.getElementById("glass-panel");
-      if (glassPanel) glassPanel.setAttribute("aria-label", panelTitle);
-
-      const heroGrid = document.getElementById("hero-grid");
-      if (!picks.length) {
-        const emptyText = OFFERS.length > 0 && state.excludeRedEye
-          ? `目前開啟「排除紅眼航班」後暫無可顯示班次（原始資料共 ${OFFERS.length} 筆），可點擊左側「排除紅眼航班」切換檢視。`
-          : "本期尚無可推薦的直飛班次，請稍後更新報表或檢視下方航班清單。";
-        heroGrid.innerHTML = `<div class="gr-empty" role="status">${esc(emptyText)}</div>`;
+        renderAll({ animateRows: false, focusRestore });
         return;
       }
-
-      heroGrid.innerHTML = picks.map(({ tag, ev, primary }) => {
-        const o = ev.o;
-        const btnCls = primary ? "btn-primary" : "btn-glass-outline";
-        const isStarred = starredSet.has(o.deal_key);
-        const slot = classifyDepSlot(o.depart_time);
-        const depTimeText = o.depart_time && o.depart_time !== "--:--" ? `去程 ${esc(o.depart_time)}` : "";
-        const depBadge = o.is_red_eye
-          ? `<span class="gr-slot gr-slot-warn">紅眼</span>`
-          : (slot.key === "evening"
-            ? `<span class="gr-slot gr-slot-warn">晚去</span>`
-            : (slot.label ? `<span class="gr-slot">${slot.label}</span>` : ""));
-        return `
-          <article class="glass-row">
-            <div>
-              <div class="gr-top">
-                <button class="gr-star-btn" type="button" data-star="${esc(o.deal_key)}" aria-pressed="${isStarred}" aria-label="收藏 ${esc(o.dest_city_name)} ${esc(o.airline_name)}">${starSvg()}</button>
-                <div class="gr-tag">${esc(tag)}</div>
-              </div>
-              <div class="gr-route">
-                <span class="nowrap">${esc(o.origin)} → ${esc(o.dest)} ${esc(o.dest_city_name)}</span>
-                <span class="gr-airline">${esc(o.airline_name)}</span>
-              </div>
-              <div class="gr-sub">
-                <span class="nowrap">${shortDate(o.depart_date)} – ${shortDate(o.return_date)}</span>
-                <span class="nowrap">請\u00A0${o.pto_days}\u00A0休\u00A0${o.total_days}</span>
-                ${depTimeText ? `<span class="nowrap">${depTimeText}</span>` : ""}
-                ${depBadge}
-              </div>
-            </div>
-            <div class="gr-price-box">
-              <div class="gr-price" data-val="${ev.price}">${fmtDollar(ev.price)}</div>
-              ${ev.saveAmt > 0 ? `<div class="gr-save">同季行情 ${ev.foldLabel} 省 ${fmtDollar(ev.saveAmt)}</div>` : ""}
-              ${ev.bagAdded ? `<div class="gr-bag-note">不含行李 ${fmtDollar(o.price)} + 20kg估 ${fmtDollar(o.bag_fee_added)}</div>` : ""}
-            </div>
-            <div class="gr-actions">
-              <a class="${btnCls}" href="${esc(safeUrl(o.booking_url))}" target="_blank" rel="noopener noreferrer">Google 訂票</a>
-              <div class="gr-compare">
-                <a class="gr-sub-link" href="${esc(safeUrl(o.skyscanner_url))}" target="_blank" rel="noopener noreferrer">Skyscanner</a>
-                <a class="gr-sub-link" href="${esc(safeUrl(o.tripcom_url))}" target="_blank" rel="noopener noreferrer">Trip.com</a>
-              </div>
-            </div>
-          </article>
-        `;
-      }).join("");
-
-      if (animate) Motion.animateHeroUpdate(prevPrices);
-      else Motion.bindHeroRows();
-    }
-
-    document.getElementById("hero-grid").addEventListener("click", (evt) => {
-      const starBtn = evt.target.closest(".gr-star-btn");
-      if (starBtn) toggleStar(starBtn.dataset.star, starBtn);
-    });
-
-    function syncCitySelectionUi(clickedCard) {
-      Motion.settleCityCards();
-      const strip = document.getElementById("city-strip");
-      strip.classList.toggle("has-selection", Boolean(state.city));
-      strip.querySelectorAll(".dc-card").forEach((b) => {
-        b.setAttribute("aria-pressed", String(b.dataset.city === state.city));
+      document.querySelectorAll("#index-list .star-btn").forEach((b) => {
+        if (b.dataset.star === key) b.setAttribute("aria-pressed", String(nowStarred));
       });
-      if (clickedCard && state.city) Motion.pulseCityCard(clickedCard);
-      Motion.setHeroCity(state.city);
     }
 
-    const stripEl = document.getElementById("city-strip");
-    const stripPrevBtn = document.getElementById("strip-prev");
-    const stripNextBtn = document.getElementById("strip-next");
-    const reducedMotionMq = window.matchMedia ? window.matchMedia("(prefers-reduced-motion: reduce)") : null;
-
-    function resetStripScrollInstant() {
-      if (!stripEl) return;
-      try {
-        stripEl.scrollTo({ left: 0, behavior: "instant" });
-      } catch (_) {
-        const prev = stripEl.style.scrollBehavior;
-        stripEl.style.scrollBehavior = "auto";
-        void stripEl.offsetWidth;
-        stripEl.scrollLeft = 0;
-        stripEl.style.scrollBehavior = prev;
-      }
-      updateStripNav();
-    }
-
-    function updateStripNav() {
-      if (!stripEl || !stripPrevBtn || !stripNextBtn) return;
-      const maxScroll = Math.max(0, stripEl.scrollWidth - stripEl.clientWidth);
-      const hidePrev = maxScroll <= 4 || stripEl.scrollLeft <= 4;
-      const hideNext = maxScroll <= 4 || stripEl.scrollLeft >= maxScroll - 4;
-      const wrap = stripEl.parentElement;
-      if (wrap) {
-        wrap.classList.toggle("has-left-fade", !hidePrev);
-        wrap.classList.toggle("has-right-fade", !hideNext);
-      }
-      const active = document.activeElement;
-      stripPrevBtn.hidden = hidePrev;
-      stripNextBtn.hidden = hideNext;
-      if (active === stripPrevBtn && hidePrev) {
-        (hideNext ? stripEl : stripNextBtn).focus({ preventScroll: true });
-      } else if (active === stripNextBtn && hideNext) {
-        (hidePrev ? stripEl : stripPrevBtn).focus({ preventScroll: true });
+    function scrollToExplorerTop() {
+      const well = el("flight-explorer");
+      if (!well) return;
+      const top = Math.max(0, window.scrollY + well.getBoundingClientRect().top - 12);
+      if (window.scrollY > top) {
+        window.scrollTo({ top, behavior: prefersReducedMotion() ? "auto" : "smooth" });
       }
     }
 
-    if (stripPrevBtn && stripNextBtn && stripEl) {
-      const scrollStep = () => Math.max(220, Math.round(stripEl.clientWidth * 0.72));
-      const scrollBehavior = () => (reducedMotionMq && reducedMotionMq.matches ? "auto" : "smooth");
-      stripPrevBtn.addEventListener("click", () => stripEl.scrollBy({ left: -scrollStep(), behavior: scrollBehavior() }));
-      stripNextBtn.addEventListener("click", () => stripEl.scrollBy({ left: scrollStep(), behavior: scrollBehavior() }));
-      stripEl.addEventListener("scroll", updateStripNav, { passive: true });
-      window.addEventListener("resize", updateStripNav, { passive: true });
-
-      // 桌面滑鼠左鍵拖曳滑動（capture 單次旗標防誤觸點擊，失焦與按鍵狀態防卡死）
-      let dragStartX = 0, dragStartScroll = 0, isPointerDown = false, didDrag = false, suppressNextClick = false;
-      const endDrag = () => {
-        if (!isPointerDown) return;
-        isPointerDown = false;
-        stripEl.classList.remove("is-dragging");
-        if (didDrag) {
-          suppressNextClick = true;
-          setTimeout(() => { suppressNextClick = false; }, 0);
-          updateStripNav();
-        }
-        didDrag = false;
-      };
-      stripEl.addEventListener("click", (e) => {
-        if (!suppressNextClick) return;
-        suppressNextClick = false;
-        e.preventDefault();
-        e.stopPropagation();
-      }, true);
-      stripEl.addEventListener("mousedown", (e) => {
-        if (e.button !== 0 || stripEl.scrollWidth <= stripEl.clientWidth) return;
-        isPointerDown = true;
-        didDrag = false;
-        dragStartX = e.clientX;
-        dragStartScroll = stripEl.scrollLeft;
-      });
-      window.addEventListener("mousemove", (e) => {
-        if (!isPointerDown) return;
-        if ((e.buttons & 1) === 0) {
-          endDrag();
-          return;
-        }
-        const dx = e.clientX - dragStartX;
-        if (!didDrag && Math.abs(dx) > 6) {
-          didDrag = true;
-          stripEl.classList.add("is-dragging");
-        }
-        if (didDrag) {
-          e.preventDefault();
-          stripEl.scrollLeft = dragStartScroll - dx;
-        }
-      });
-      window.addEventListener("mouseup", endDrag);
-      window.addEventListener("blur", endDrag);
-    }
-
-    function renderCountryTabs(pool) {
-      const tabsEl = document.getElementById("country-tabs");
-      if (!tabsEl) return;
-      const present = new Set(pool.map((ev) => ev.o.dest_country).filter(Boolean));
-      const ordered = COUNTRY_ORDER.filter((c) => present.has(c)).concat(
-        Array.from(present).filter((c) => !COUNTRY_ORDER.includes(c)).sort()
-      );
-      if (ordered.length <= 1) {
-        state.country = "";
-        tabsEl.innerHTML = "";
-        tabsEl.hidden = true;
-        return;
-      }
-      tabsEl.hidden = false;
-      const items = [{ code: "", label: "全部" }].concat(
-        ordered.map((code) => ({ code, label: COUNTRY_LABELS[code] || code }))
-      );
-      tabsEl.innerHTML = items.map(({ code, label }) => `
-        <button class="c-tab" type="button" data-country="${esc(code)}" aria-pressed="${state.country === code}">${esc(label)}</button>
-      `).join("");
-      tabsEl.querySelectorAll(".c-tab").forEach((btn) => {
-        btn.addEventListener("click", () => {
-          const picked = btn.dataset.country || "";
-          if (state.country === picked) return;
-          state.country = picked;
-          const base = getBasePool();
-          if (state.city) {
-            const keepCity = base.some((ev) => ev.o.dest_city_name === state.city && (!state.country || ev.o.dest_country === state.country));
-            if (!keepCity) state.city = "";
-          }
-          state.page = 1;
-          tabsEl.querySelectorAll(".c-tab").forEach((b) => {
-            b.setAttribute("aria-pressed", String((b.dataset.country || "") === state.country));
-          });
-          renderCityStrip(base);
-          resetStripScrollInstant();
-          renderTableSection(base, { animateRows: true });
-          if (btnToggleChart.getAttribute("aria-expanded") === "true") renderTrendChart();
-        });
-      });
-    }
-
-    /* Single-Row Horizontal Scroll City Strip */
-    function renderCityStrip(pool) {
-      const cityNoteEl = document.getElementById("city-band-note");
-      if (cityNoteEl) {
-        const scopeLabel = formatDateScopeLabel();
-        cityNoteEl.textContent = scopeLabel
-          ? `目前顯示 ${scopeLabel} 出發最低價 · 點擊城市卡片可篩選下方清單`
-          : "可左右滑動並點擊城市卡片，連動篩選下方清單與走勢圖";
-      }
-      const datePool = getDatePool(pool);
-      const scopedPool = state.country ? datePool.filter((ev) => ev.o.dest_country === state.country) : datePool;
-      const byCity = new Map();
-      scopedPool.forEach((ev) => {
-        const c = ev.o.dest_city_name;
-        if (!byCity.has(c)) byCity.set(c, []);
-        byCity.get(c).push(ev);
-      });
-
-      const cards = Array.from(byCity.entries()).map(([city, items]) => {
-        const best = items.reduce((a, b) => (a.price <= b.price ? a : b));
-        return { city, best };
-      }).sort((a, b) => a.best.price - b.best.price);
-
-      const strip = document.getElementById("city-strip");
-      if (!cards.length) {
-        _renderedCityOrderKey = "";
-        strip.classList.remove("has-selection");
-        const hasDateScope = Boolean(state.month || state.dateFrom || state.dateTo);
-        strip.innerHTML = `<p class="band-note">${hasDateScope ? "此日期區間暫無直飛航班，請調整出發月份或日期範圍" : "目前條件暫無直飛航班"}</p>`;
-        Motion.setHeroCity("");
-        requestAnimationFrame(updateStripNav);
-        return;
-      }
-      const hasSelectedCard = Boolean(state.city) && cards.some((c) => c.city === state.city);
-      const orderKey = `${state.country}::${cards.map((c) => c.city).join("|")}`;
-
-      if (_renderedCityOrderKey === orderKey && strip.children.length === cards.length) {
-        cards.forEach(({ city, best }) => {
-          const card = Array.from(strip.children).find((el) => el.dataset.city === city);
-          if (!card) return;
-          card.setAttribute("aria-pressed", String(state.city === city));
-          const priceEl = card.querySelector(".dc-price");
-          const airEl = card.querySelector(".dc-air");
-          if (priceEl) {
-            Motion.flashPrice(priceEl, best.price);
-          }
-          if (airEl) airEl.textContent = best.o.airline_name;
-        });
-        strip.classList.toggle("has-selection", hasSelectedCard);
-        Motion.setHeroCity(hasSelectedCard ? state.city : "");
-        requestAnimationFrame(updateStripNav);
-        return;
-      }
-
-      const prevCityPrices = new Map();
-      strip.querySelectorAll(".dc-card").forEach((c) => {
-        const p = c.querySelector(".dc-price");
-        if (p && p.dataset.val) prevCityPrices.set(c.dataset.city, Number(p.dataset.val));
-      });
-
-      _renderedCityOrderKey = orderKey;
-      strip.classList.toggle("has-selection", hasSelectedCard);
-      strip.innerHTML = cards.map(({ city, best }) => {
-        const ph = CITY_PHOTOS[city] || null;
-        const imgUrl = ph ? safeUrl(ph.url) : "#";
-        const hasImg = imgUrl !== "#";
-        return `
-          <button class="dc-card${hasImg ? "" : " img-err"}" type="button" data-city="${esc(city)}" aria-pressed="${state.city === city}">
-            ${hasImg ? `<img src="${esc(imgUrl)}" alt="${esc(ph.alt || city)}" referrerpolicy="no-referrer" loading="lazy" onerror="this.parentElement.classList.add('img-err')" />` : ""}
-            <span class="dc-glare" aria-hidden="true"></span>
-            <div class="dc-content">
-              <div class="dc-city">${esc(city)}</div>
-              <div class="dc-price" data-val="${best.price}">${fmtDollar(best.price)}</div>
-              <div class="dc-air">${esc(best.o.airline_name)}</div>
-            </div>
-          </button>
-        `;
-      }).join("");
-
-      strip.querySelectorAll(".dc-card").forEach((btn) => {
-        if (prevCityPrices.has(btn.dataset.city)) {
-          const pEl = btn.querySelector(".dc-price");
-          const target = Number(pEl.dataset.val);
-          const prev = prevCityPrices.get(btn.dataset.city);
-          if (prev !== target) Motion.flashPrice(pEl, target, true);
-        }
-        btn.addEventListener("click", () => {
-          const picked = btn.dataset.city;
-          state.city = state.city === picked ? "" : picked;
-          if (state.city) state.chartCity = state.city;
-          state.page = 1;
-          syncCitySelectionUi(btn);
-          renderTableSection(getBasePool(), { animateRows: true });
-          if (btnToggleChart.getAttribute("aria-expanded") === "true") renderTrendChart();
-          if (state.city) Motion.scrollToWellOnMobile();
-        });
-      });
-
-      Motion.bindCityCards();
-      Motion.setHeroCity(hasSelectedCard ? state.city : "");
-      requestAnimationFrame(updateStripNav);
-    }
-
-    /* Controls Binding */
-    const chipDeals = document.getElementById("chip-deals");
-    const chipInv = document.getElementById("chip-inv");
-    const chipAll = document.getElementById("chip-all");
-    const chipHol = document.getElementById("chip-hol");
-    const holDrawer = document.getElementById("holiday-drawer");
-    const chipLowPto = document.getElementById("chip-low-pto");
-    const chipLongTrip = document.getElementById("chip-long-trip");
-    const btnStarOnly = document.getElementById("btn-starred-only");
-    const btnGroupDates = document.getElementById("btn-group-dates");
-    const btnToggleChart = document.getElementById("btn-toggle-chart");
-    const chartDrawer = document.getElementById("chart-drawer");
-    const btnMore = document.getElementById("btn-more-filters");
-    const moreDrawer = document.getElementById("more-filters-drawer");
-    const btnReset = document.getElementById("btn-reset");
-    const btnShareLink = document.getElementById("btn-share-link");
-    const dateFilterBar = document.getElementById("date-filter-bar");
-    const monthChipsEl = document.getElementById("month-chips");
-    const dateFromEl = document.getElementById("f-date-from");
-    const dateToEl = document.getElementById("f-date-to");
-
-    const skipLinkEl = document.querySelector(".skip-link");
-    if (skipLinkEl) {
-      skipLinkEl.addEventListener("click", (e) => {
-        const target = document.getElementById("flight-explorer");
-        if (!target) return;
-        e.preventDefault();
-        Motion.revealWellNow();
-        target.focus({ preventScroll: true });
-        target.scrollIntoView({ behavior: reducedMotionMq && reducedMotionMq.matches ? "auto" : "smooth", block: "start" });
-      });
-    }
-
-    function syncViewModeUi() {
-      chipDeals.setAttribute("aria-pressed", String(state.viewMode === "deals"));
-      chipInv.setAttribute("aria-pressed", String(state.viewMode === "inv"));
-      if (chipAll) chipAll.setAttribute("aria-pressed", String(state.viewMode === "all"));
-    }
-
-    function setViewMode(mode, animateRows = true) {
-      if (mode !== "deals" && mode !== "inv" && mode !== "all") return;
-      if (state.viewMode === mode) return;
-      state.viewMode = mode;
-      syncViewModeUi();
-      state.page = 1;
-      renderTableSection(getBasePool(), { animateRows });
-    }
-
-    chipDeals.addEventListener("click", () => setViewMode("deals"));
-    chipInv.addEventListener("click", () => setViewMode("inv"));
-    if (chipAll) chipAll.addEventListener("click", () => setViewMode("all"));
-
-    function syncHolidayAria() {
-      chipHol.setAttribute("aria-pressed", String(state.holidayOpen));
-      if (holDrawer) chipHol.setAttribute("aria-expanded", String(state.holidayOpen));
-    }
-
-    chipHol.addEventListener("click", () => {
-      state.holidayOpen = !state.holidayOpen;
-      syncHolidayAria();
-      if (holDrawer) Motion.toggleDrawer(holDrawer, state.holidayOpen);
-      if (!state.holidayOpen) {
-        state.holidayKeyword = "";
-        document.querySelectorAll("#holiday-chips .w-chip").forEach((b) => {
-          b.setAttribute("aria-pressed", String(b.dataset.lw === ""));
-        });
-      }
-      state.page = 1;
-      renderTableSection(getBasePool(), { animateRows: true });
-    });
-
-    document.querySelectorAll("#holiday-chips .w-chip").forEach((btn) => {
-      btn.addEventListener("click", () => {
-        state.holidayKeyword = btn.dataset.lw;
-        document.querySelectorAll("#holiday-chips .w-chip").forEach((b) => {
-          b.setAttribute("aria-pressed", String(b.dataset.lw === state.holidayKeyword));
-        });
-        state.page = 1;
-        renderTableSection(getBasePool(), { animateRows: true });
-      });
-    });
-
-    chipLowPto.addEventListener("click", () => {
-      state.lowPtoOnly = !state.lowPtoOnly;
-      chipLowPto.setAttribute("aria-pressed", String(state.lowPtoOnly));
-      state.page = 1;
-      renderTableSection(getBasePool(), { animateRows: true });
-    });
-
-    chipLongTrip.addEventListener("click", () => {
-      state.longTripOnly = !state.longTripOnly;
-      chipLongTrip.setAttribute("aria-pressed", String(state.longTripOnly));
-      state.page = 1;
-      renderTableSection(getBasePool(), { animateRows: true });
-    });
-
-    btnStarOnly.addEventListener("click", () => {
-      state.starredOnly = !state.starredOnly;
-      btnStarOnly.setAttribute("aria-pressed", String(state.starredOnly));
-      state.page = 1;
-      renderTableSection(getBasePool(), { animateRows: true });
-    });
-
-    btnGroupDates.addEventListener("click", () => {
-      state.groupDates = !state.groupDates;
-      btnGroupDates.setAttribute("aria-pressed", String(state.groupDates));
-      state.page = 1;
-      renderTableSection(getBasePool(), { animateRows: true });
-    });
-
-    btnToggleChart.addEventListener("click", () => {
-      const opening = btnToggleChart.getAttribute("aria-expanded") !== "true";
-      btnToggleChart.setAttribute("aria-expanded", String(opening));
-      if (!opening) Motion.hideChartTooltip(document.getElementById("chart-tooltip"));
-      Motion.toggleDrawer(chartDrawer, opening, () => {
-        renderTrendChart();
-      });
-    });
-
-    btnMore.addEventListener("click", () => {
-      const opening = btnMore.getAttribute("aria-expanded") !== "true";
-      btnMore.setAttribute("aria-expanded", String(opening));
-      Motion.toggleDrawer(moreDrawer, opening);
-    });
-
-    function updateMoreFiltersBadge() {
-      const count = [state.search, state.airline, state.carrier, state.origin, state.tierFilter].filter(Boolean).length;
-      const badge = document.getElementById("more-count-badge");
-      if (badge) badge.textContent = count > 0 ? ` · ${count}` : "";
-    }
-
-    function syncSortIndicators() {
-      document.querySelectorAll("button.sort-btn").forEach((b) => {
-        const isActive = b.dataset.sort === state.sortKey;
-        const ind = b.querySelector(".sort-ind");
-        if (ind) ind.textContent = isActive ? (state.sortDir === "asc" ? "↑" : "↓") : "";
-        const th = b.closest("th");
-        if (th) th.setAttribute("aria-sort", isActive ? (state.sortDir === "asc" ? "ascending" : "descending") : "none");
-      });
-      const mobileSort = document.getElementById("mobile-sort");
-      if (mobileSort) {
-        const val = `${state.sortKey}:${state.sortDir}`;
-        if (Array.from(mobileSort.options).some((opt) => opt.value === val)) mobileSort.value = val;
-      }
-    }
-
-    function bindInput(id, key, debounceMs = 0) {
-      const el = document.getElementById(id);
-      let timer = null;
-      const apply = () => {
-        state[key] = el.value.trim();
-        state.page = 1;
-        updateMoreFiltersBadge();
-        renderTableSection(getBasePool(), { animateRows: true });
-      };
-      el.addEventListener(el.tagName === "INPUT" ? "input" : "change", () => {
-        if (debounceMs > 0) {
-          clearTimeout(timer);
-          timer = setTimeout(apply, debounceMs);
-        } else {
-          apply();
-        }
-      });
-    }
-    bindInput("f-search", "search", 150);
-    bindInput("f-airline", "airline");
-    bindInput("f-carrier", "carrier");
-    bindInput("f-origin", "origin");
-    bindInput("f-tier", "tierFilter");
-
-    function isMonthChipPressed(ym) {
-      return ym ? state.month === ym : (!state.month && !state.dateFrom && !state.dateTo);
-    }
-
-    function syncDateInputsUi() {
-      if (dateFromEl) {
-        if (DATA_MIN_DATE) dateFromEl.min = DATA_MIN_DATE;
-        else dateFromEl.removeAttribute("min");
-        if (DATA_MAX_DATE) dateFromEl.max = DATA_MAX_DATE;
-        else dateFromEl.removeAttribute("max");
-        dateFromEl.value = state.dateFrom;
-      }
-      if (dateToEl) {
-        if (DATA_MIN_DATE) dateToEl.min = DATA_MIN_DATE;
-        else dateToEl.removeAttribute("min");
-        if (DATA_MAX_DATE) dateToEl.max = DATA_MAX_DATE;
-        else dateToEl.removeAttribute("max");
-        dateToEl.value = state.dateTo;
-      }
-      if (monthChipsEl) {
-        monthChipsEl.querySelectorAll(".w-chip").forEach((b) => {
-          b.setAttribute("aria-pressed", String(isMonthChipPressed(b.dataset.month || "")));
-        });
-      }
-    }
-
-    function applyDateFilterChange() {
-      state.page = 1;
-      syncDateInputsUi();
-      const base = getBasePool();
-      renderCityStrip(base);
-      resetStripScrollInstant();
-      renderTableSection(base, { animateRows: true });
-      if (btnToggleChart.getAttribute("aria-expanded") === "true") renderTrendChart();
-    }
-
-    function renderMonthChips(basePool) {
-      if (!dateFilterBar || !monthChipsEl) return;
-      const months = Array.from(new Set(basePool.map((ev) => ev.o.depart_date.slice(0, 7)).filter((ym) => VALID_MONTHS.has(ym)))).sort();
-      if (!months.length) {
-        dateFilterBar.classList.add("hidden");
-        monthChipsEl.innerHTML = "";
-        return;
-      }
-      dateFilterBar.classList.remove("hidden");
-      const items = [{ ym: "", label: "全部月份" }].concat(
-        months.map((ym, idx) => ({ ym, label: formatMonthPillLabel(ym, months[idx - 1]) }))
-      );
-      monthChipsEl.innerHTML = items.map(({ ym, label }) => `
-        <button class="w-chip" type="button" data-month="${esc(ym)}" aria-pressed="${isMonthChipPressed(ym)}">${esc(label)}</button>
-      `).join("");
-      monthChipsEl.querySelectorAll(".w-chip").forEach((btn) => {
-        btn.addEventListener("click", () => {
-          const picked = btn.dataset.month || "";
-          state.month = picked ? (state.month === picked ? "" : picked) : "";
-          state.dateFrom = "";
-          state.dateTo = "";
-          applyDateFilterChange();
-        });
-      });
-    }
-
-    if (dateFromEl) {
-      dateFromEl.addEventListener("change", () => {
-        const raw = dateFromEl.value.trim();
-        if (raw && !isValidIsoDate(raw)) {
-          dateFromEl.value = state.dateFrom;
-          return;
-        }
-        state.dateFrom = raw;
-        if (state.dateFrom || state.dateTo) state.month = "";
-        if (state.dateFrom && state.dateTo && state.dateFrom > state.dateTo) state.dateTo = state.dateFrom;
-        applyDateFilterChange();
-      });
-    }
-    if (dateToEl) {
-      dateToEl.addEventListener("change", () => {
-        const raw = dateToEl.value.trim();
-        if (raw && !isValidIsoDate(raw)) {
-          dateToEl.value = state.dateTo;
-          return;
-        }
-        state.dateTo = raw;
-        if (state.dateFrom || state.dateTo) state.month = "";
-        if (state.dateFrom && state.dateTo && state.dateTo < state.dateFrom) state.dateFrom = state.dateTo;
-        applyDateFilterChange();
-      });
-    }
-
-    /* URL Hash State Persistence (works on GitHub Pages and local file://) */
+    /* Hash State Sync */
     function buildHashString() {
       const p = new URLSearchParams();
       if (!state.includeBaggage) p.set("bag", "0");
@@ -3652,7 +3184,7 @@ details.threshold-drawer .table-scroll { overflow-x: auto; }
       if (state.longTripOnly) p.set("d5", "1");
       if (state.starredOnly) p.set("star", "1");
       if (!state.groupDates) p.set("grp", "0");
-      if (state.month) p.set("m", state.month);
+      if (state.months.length) p.set("m", state.months.join(","));
       if (state.dateFrom) p.set("df", state.dateFrom);
       if (state.dateTo) p.set("dt", state.dateTo);
       if (state.country) p.set("ctry", state.country);
@@ -3667,6 +3199,7 @@ details.threshold-drawer .table-scroll { overflow-x: auto; }
     }
 
     function syncStateToHash() {
+      clearTimeout(_hashSyncTimer);
       if (!_isBooted || _suppressHashWrite) return;
       const hashStr = buildHashString();
       const targetUrl = hashStr ? `#${hashStr}` : `${location.pathname}${location.search}`;
@@ -3677,17 +3210,25 @@ details.threshold-drawer .table-scroll { overflow-x: auto; }
       } catch (_) {}
     }
 
-    function resetStateToDefaults(includeGlobalModes = false) {
+    function scheduleHashSync() {
+      if (!_isBooted || _suppressHashWrite) return;
+      clearTimeout(_hashSyncTimer);
+      _hashSyncTimer = setTimeout(syncStateToHash, 180);
+    }
+
+    function resetStateToDefaults(includeGlobalModes) {
       if (includeGlobalModes) {
         state.includeBaggage = true;
         state.excludeRedEye = DEFAULT_EXCLUDE_REDEYE;
       }
       Object.assign(state, {
         viewMode: "deals", holidayOpen: false, holidayKeyword: "",
-        lowPtoOnly: false, longTripOnly: false, starredOnly: false, groupDates: true, month: "", dateFrom: "", dateTo: "",
+        lowPtoOnly: false, longTripOnly: false, starredOnly: false, groupDates: true,
+        dateFrom: "", dateTo: "",
         country: "", city: "", search: "", airline: "",
         carrier: "", origin: "", tierFilter: "", sortKey: "price", sortDir: "asc", page: 1
       });
+      setSelectedMonths([]);
     }
 
     function readStateFromHash() {
@@ -3696,7 +3237,6 @@ details.threshold-drawer .table-scroll { overflow-x: auto; }
         resetStateToDefaults(true);
         return true;
       }
-      // 忽略純錨點 hash（例如 #flight-explorer），避免覆蓋目前篩選條件
       if (!raw.includes("=")) return false;
       resetStateToDefaults(true);
       const p = new URLSearchParams(raw);
@@ -3718,18 +3258,18 @@ details.threshold-drawer .table-scroll { overflow-x: auto; }
       if (p.get("star") === "1") state.starredOnly = true;
       if (p.get("grp") === "0") state.groupDates = false;
 
-      const month = p.get("m") || "";
-      if (month && VALID_MONTHS.has(month)) state.month = month;
+      const rawMonths = p.getAll("m").join(",");
+      if (rawMonths) {
+        setSelectedMonths(rawMonths.split(",").map((s) => s.trim()));
+      }
       const df = (p.get("df") || "").trim();
       const dt = (p.get("dt") || "").trim();
       if (df && isValidIsoDate(df)) state.dateFrom = df;
       if (dt && isValidIsoDate(dt)) state.dateTo = dt;
       if (state.dateFrom && state.dateTo && state.dateFrom > state.dateTo) {
-        const tmp = state.dateFrom;
-        state.dateFrom = state.dateTo;
-        state.dateTo = tmp;
+        const tmp = state.dateFrom; state.dateFrom = state.dateTo; state.dateTo = tmp;
       }
-      if (state.dateFrom || state.dateTo) state.month = "";
+      if (state.dateFrom || state.dateTo) setSelectedMonths([]);
 
       const ctry = (p.get("ctry") || "").toUpperCase();
       if (ctry && VALID_COUNTRIES.has(ctry)) state.country = ctry;
@@ -3745,7 +3285,7 @@ details.threshold-drawer .table-scroll { overflow-x: auto; }
       const car = p.get("car") || "";
       if (car === "fsc" || car === "lcc") state.carrier = car;
       const org = (p.get("org") || "").toUpperCase();
-      if (org === "TPE" || org === "TSA") state.origin = org;
+      if (org === "TPE" || org === "RMQ") state.origin = org;
       const tier = p.get("tier") || "";
       if (tier === "S" || tier === "SA") state.tierFilter = tier;
 
@@ -3760,94 +3300,11 @@ details.threshold-drawer .table-scroll { overflow-x: auto; }
       return true;
     }
 
-    function syncControlsFromState(opts = {}) {
-      const { syncHolidayDrawer = true } = opts;
-      syncGlobalModeUi();
-      syncViewModeUi();
-      syncHolidayAria();
-      chipLowPto.setAttribute("aria-pressed", String(state.lowPtoOnly));
-      chipLongTrip.setAttribute("aria-pressed", String(state.longTripOnly));
-      btnStarOnly.setAttribute("aria-pressed", String(state.starredOnly));
-      btnGroupDates.setAttribute("aria-pressed", String(state.groupDates));
-      document.querySelectorAll("#holiday-chips .w-chip").forEach((b) => {
-        b.setAttribute("aria-pressed", String(b.dataset.lw === state.holidayKeyword));
-      });
-      if (syncHolidayDrawer && holDrawer) Motion.setDrawerInstant(holDrawer, state.holidayOpen);
-      const mapVals = {
-        "f-search": state.search,
-        "f-airline": state.airline,
-        "f-carrier": state.carrier,
-        "f-origin": state.origin,
-        "f-tier": state.tierFilter
-      };
-      Object.entries(mapVals).forEach(([id, val]) => {
-        const el = document.getElementById(id);
-        if (el) el.value = val;
-      });
-      updateMoreFiltersBadge();
-      syncDateInputsUi();
-      syncSortIndicators();
-    }
-
-    if (btnShareLink) {
-      let shareTimer = null;
-      const setShareFeedback = (text, copied) => {
-        clearTimeout(shareTimer);
-        btnShareLink.textContent = text;
-        btnShareLink.classList.toggle("is-copied", Boolean(copied));
-        shareTimer = setTimeout(() => {
-          btnShareLink.textContent = "複製篩選連結";
-          btnShareLink.classList.remove("is-copied");
-        }, 2200);
-      };
-      const fallbackCopy = (text) => {
-        const ta = document.createElement("textarea");
-        ta.value = text;
-        ta.setAttribute("readonly", "");
-        ta.style.position = "fixed";
-        ta.style.top = "-9999px";
-        document.body.appendChild(ta);
-        ta.select();
-        let ok = false;
-        try { ok = document.execCommand("copy"); } catch (_) {}
-        document.body.removeChild(ta);
-        btnShareLink.focus({ preventScroll: true });
-        return ok;
-      };
-      btnShareLink.addEventListener("click", () => {
-        syncStateToHash();
-        const hashStr = buildHashString();
-        const base = location.href.split("#")[0];
-        const shareUrl = hashStr ? `${base}#${hashStr}` : base;
-        if (navigator.clipboard && typeof navigator.clipboard.writeText === "function" && window.isSecureContext) {
-          navigator.clipboard.writeText(shareUrl).then(
-            () => setShareFeedback("已複製篩選連結！", true),
-            () => {
-              const ok = fallbackCopy(shareUrl);
-              setShareFeedback(ok ? "已複製篩選連結！" : "請從網址列複製", ok);
-            }
-          );
-        } else {
-          const ok = fallbackCopy(shareUrl);
-          setShareFeedback(ok ? "已複製篩選連結！" : "請從網址列複製", ok);
-        }
-      });
-    }
-
-    window.addEventListener("hashchange", () => {
-      if (!readStateFromHash()) return;
-      _suppressHashWrite = true;
-      expandedGroups.clear();
-      syncControlsFromState();
-      renderAll({ animateHero: false, animateRows: false });
-      _suppressHashWrite = false;
-    });
-
     function getActiveFilterItems() {
       const items = [];
       if (state.country) items.push({ key: "country", label: `國家：${COUNTRY_LABELS[state.country] || state.country}` });
       if (state.city) items.push({ key: "city", label: `城市：${state.city}` });
-      if (state.month) items.push({ key: "month", label: `月份：${state.month.replace("-", "/")}` });
+      if (state.months.length) items.push({ key: "month", label: `月份：${formatDateScopeLabel()}` });
       if (state.dateFrom || state.dateTo) items.push({ key: "dateRange", label: `出發日：${formatDateScopeLabel()}` });
       if (state.viewMode === "all") items.push({ key: "viewMode", label: "顯示全部航班" });
       if (state.viewMode === "inv") items.push({ key: "viewMode", label: "傳航比廉航便宜" });
@@ -3860,770 +3317,1785 @@ details.threshold-drawer .table-scroll { overflow-x: auto; }
       if (state.carrier) items.push({ key: "carrier", label: state.carrier === "fsc" ? "僅傳統航空" : "僅廉價航空" });
       if (state.origin) items.push({ key: "origin", label: `出發：${state.origin}` });
       if (state.tierFilter) items.push({ key: "tierFilter", label: state.tierFilter === "S" ? "僅必搶 (S)" : "必搶與超值 (S/A)" });
-      if (!state.groupDates) items.push({ key: "groupDates", label: "展開所有日期" });
+      if (!state.groupDates && !state.starredOnly) items.push({ key: "groupDates", label: "展開所有日期" });
       return items;
     }
 
-    function renderActiveFilters() {
-      const bar = document.getElementById("active-filters-bar");
-      const items = getActiveFilterItems();
-      const hasActive = items.length > 0 || expandedGroups.size > 0 || state.sortKey !== "price" || state.sortDir !== "asc";
-      if (btnReset) btnReset.disabled = !hasActive;
-      if (!bar) return;
-      if (!items.length) {
-        bar.innerHTML = "";
+    function syncGlobalControlsUi() {
+      const bagBtn = el("btn-baggage");
+      const redBtn = el("btn-redeye");
+      const priceWord = state.includeBaggage ? "實付價" : "不含行李價";
+      setAttr(bagBtn, "aria-pressed", String(state.includeBaggage));
+      setText(bagBtn, state.includeBaggage
+        ? `含 20kg 行李實付 (+$${_numFmt.format(BAGGAGE_FEE)})`
+        : "手提不含行李");
+      setAttr(redBtn, "aria-pressed", String(state.excludeRedEye));
+      setText(redBtn, state.excludeRedEye ? "已排除紅眼航班" : "含紅眼航班");
+
+      setText(el("hero-meta-redeye"), state.excludeRedEye ? " ｜ 已排除紅眼班機" : " ｜ 含紅眼班機");
+
+      const sortSel = el("sort-select");
+      if (sortSel) {
+        const ascOpt = sortSel.querySelector('option[value="price:asc"]');
+        const descOpt = sortSel.querySelector('option[value="price:desc"]');
+        setText(ascOpt, `${priceWord} 低→高`);
+        setText(descOpt, `${priceWord} 高→低`);
+        const val = `${state.sortKey}:${state.sortDir}`;
+        if (sortSel.value !== val && Array.from(sortSel.options).some((opt) => opt.value === val)) sortSel.value = val;
+      }
+
+      setAttr(el("view-deals"), "aria-pressed", String(state.viewMode === "deals"));
+      setAttr(el("view-inv"), "aria-pressed", String(state.viewMode === "inv"));
+      setAttr(el("view-all"), "aria-pressed", String(state.viewMode === "all"));
+
+      const holDrawer = el("holiday-drawer");
+      setAttr(el("chip-hol"), "aria-pressed", String(state.holidayOpen));
+      if (holDrawer) {
+        setAttr(el("chip-hol"), "aria-expanded", String(state.holidayOpen));
+        setDrawerState(holDrawer, state.holidayOpen);
+        document.querySelectorAll("#holiday-chips [data-lw]").forEach((b) => {
+          setAttr(b, "aria-pressed", String((b.dataset.lw || "") === state.holidayKeyword));
+        });
+      }
+      setAttr(el("chip-low-pto"), "aria-pressed", String(state.lowPtoOnly));
+      setAttr(el("chip-long-trip"), "aria-pressed", String(state.longTripOnly));
+      setAttr(el("btn-starred-only"), "aria-pressed", String(state.starredOnly));
+      const grpBtn = el("btn-group-dates");
+      if (grpBtn) {
+        grpBtn.disabled = state.starredOnly;
+        setAttr(grpBtn, "aria-pressed", String(state.groupDates && !state.starredOnly));
+      }
+
+      const mapVals = {
+        "f-search": state.search,
+        "f-airline": state.airline,
+        "f-carrier": state.carrier,
+        "f-origin": state.origin,
+        "f-tier": state.tierFilter
+      };
+      Object.entries(mapVals).forEach(([id, val]) => {
+        const node = el(id);
+        if (node && !(id === "f-search" && document.activeElement === node) && node.value !== val) node.value = val;
+      });
+      const moreExtras = mobileToolbarMq.matches && (state.dateFrom || state.dateTo) ? 1 : 0;
+      const mc = [state.search, state.airline, state.carrier, state.tierFilter].filter(Boolean).length + moreExtras;
+      setText(el("more-count-badge"), mc ? ` · ${mc}` : "");
+
+      const availOrigins = getAvailableOrigins();
+      const originStrip = el("origin-strip");
+      if (originStrip) {
+        originStrip.hidden = availOrigins.size <= 1;
+        originStrip.querySelectorAll("[data-origin]").forEach((btn) => {
+          const code = btn.dataset.origin || "";
+          btn.hidden = Boolean(code && !availOrigins.has(code));
+          setAttr(btn, "aria-pressed", String(state.origin === code));
+        });
+      }
+    }
+
+    function renderCountries(meta) {
+      const strip = el("country-strip");
+      const sep = el("origin-sep");
+      const originStrip = el("origin-strip");
+      if (!strip) return;
+      const m = meta || _cachedPoolMeta;
+      const ordered = m ? m.countryOrdered : [];
+      if (ordered.length <= 1) {
+        state.country = "";
+        strip.hidden = true;
+        if (sep) sep.hidden = true;
+        return;
+      }
+      strip.hidden = false;
+      if (sep) sep.hidden = Boolean(originStrip && originStrip.hidden);
+      const cityTotal = m ? m.cityTotal : 0;
+      const allLabel = cityTotal > 0 ? `全部 ${cityTotal} 城` : "全部";
+      const items = [{ code: "", label: allLabel }].concat(
+        ordered.map((c) => ({ code: c, label: COUNTRY_LABELS[c] || c }))
+      );
+      const nextCodes = new Set(items.map((it) => it.code));
+      _countryBtnMap.forEach((btn, code) => {
+        if (!nextCodes.has(code)) {
+          btn.remove();
+          _countryBtnMap.delete(code);
+        }
+      });
+      items.forEach((it, idx) => {
+        let btn = _countryBtnMap.get(it.code);
+        if (!btn) {
+          btn = document.createElement("button");
+          btn.className = "country-tab";
+          btn.type = "button";
+          btn.dataset.ctry = it.code;
+          btn.addEventListener("click", () => {
+            const next = btn.dataset.ctry || "";
+            if (next === "") {
+              state.country = "";
+              state.city = "";
+            } else if (state.country === next && !state.city) {
+              state.country = "";
+            } else {
+              state.country = next;
+              state.city = "";
+            }
+            state.page = 1;
+            renderAll({ animateRows: true });
+          });
+          _countryBtnMap.set(it.code, btn);
+        }
+        const isActive = it.code === "" ? (!state.country && !state.city) : (state.country === it.code);
+        if (btn.textContent !== it.label) btn.textContent = it.label;
+        btn.setAttribute("aria-pressed", String(isActive));
+        if (strip.children[idx] !== btn) strip.insertBefore(btn, strip.children[idx] || null);
+      });
+    }
+
+    function getOrCreateAccordionPanel(cityName) {
+      let entry = _accPanelMap.get(cityName);
+      if (entry) return entry;
+      const ph = CITY_PHOTOS[cityName] || null;
+      const imgUrl = ph ? safeUrl(ph.url) : "#";
+      const btn = document.createElement("button");
+      btn.className = "acc-panel";
+      btn.type = "button";
+      btn.dataset.city = cityName;
+      btn.setAttribute("aria-pressed", "false");
+      btn.innerHTML = `
+        ${imgUrl !== "#" ? `<img class="acc-img" src="${esc(imgUrl)}" alt="${esc((ph && ph.alt) || cityName)}" referrerpolicy="no-referrer" loading="lazy" decoding="async" />` : ""}
+        <div class="acc-dim" aria-hidden="true"></div>
+        <div class="acc-scrim" aria-hidden="true"></div>
+        <div class="acc-collapsed" aria-hidden="true">
+          <div class="acc-mini-bottom">
+            <span class="acc-mini-city">${esc(cityName)}</span>
+            <span class="acc-mini-price" data-acc-mini-price></span>
+          </div>
+        </div>
+        <div class="acc-body">
+          <div class="acc-city-row">
+            <span class="acc-city-name">${esc(cityName)}</span>
+            <span class="acc-city-price" data-acc-price></span>
+          </div>
+        </div>
+      `;
+      const activatePanel = () => {
+        if (btn.hidden || activeAccordionCity === cityName) return;
+        activeAccordionCity = cityName;
+        if (_openAccordionEl && _openAccordionEl !== btn) _openAccordionEl.classList.remove("is-open");
+        btn.classList.add("is-open");
+        _openAccordionEl = btn;
+      };
+      btn.addEventListener("mouseenter", () => {
+        clearTimeout(_accordionHoverTimer);
+        _accordionHoverTimer = setTimeout(activatePanel, 50);
+      });
+      btn.addEventListener("mouseleave", () => clearTimeout(_accordionHoverTimer));
+      btn.addEventListener("focus", () => {
+        clearTimeout(_accordionHoverTimer);
+        activatePanel();
+      });
+      btn.addEventListener("click", () => {
+        state.city = state.city === cityName ? "" : cityName;
+        if (state.city) {
+          state.chartCity = state.city;
+          activeAccordionCity = state.city;
+        }
+        state.page = 1;
+        renderAll({ animateRows: true });
+      });
+      entry = {
+        el: btn,
+        imgEl: btn.querySelector(".acc-img"),
+        miniPriceEl: btn.querySelector("[data-acc-mini-price]"),
+        priceEl: btn.querySelector("[data-acc-price]")
+      };
+      _accPanelMap.set(cityName, entry);
+      return entry;
+    }
+
+    function renderAccordion(pool, dateKey) {
+      const section = el("cities-section");
+      const rail = el("accordion-rail");
+      if (!section || !rail) return;
+      if (!OFFERS.length) {
+        section.classList.add("hidden");
+        return;
+      }
+      section.classList.remove("hidden");
+
+      const accKey = `${_cachedPoolMeta ? _cachedPoolMeta.poolKey : ""}|${dateKey || ""}|${state.country}|${state.city}`;
+      if (accKey === _lastAccRenderKey) return;
+      _lastAccRenderKey = accKey;
+      clearTimeout(_accordionHoverTimer);
+
+      const noteEl = el("city-band-note");
+      if (noteEl) {
+        const originLabel = state.origin === "TPE" ? "台北 TPE 出發" : (state.origin === "RMQ" ? "台中 RMQ 出發" : "");
+        const scopeLabel = formatDateScopeLabel();
+        const nextNote = (originLabel && scopeLabel)
+          ? `${originLabel} · ${scopeLabel} 最低價，點擊城市鎖定篩選`
+          : (originLabel ? `${originLabel}各城最低價，點擊城市鎖定篩選`
+            : (scopeLabel ? `目前顯示 ${scopeLabel} 出發最低價，點擊城市鎖定篩選`
+              : "一眼對比各城最低價，點擊城市鎖定篩選"));
+        setText(noteEl, nextNote);
+      }
+
+      const datePool = getDatePool(pool);
+      const byCity = new Map();
+      for (let i = 0; i < datePool.length; i++) {
+        const ev = datePool[i];
+        const o = ev.o;
+        if (state.country && o.dest_country !== state.country) continue;
+        const c = o.dest_city_name;
+        if (!c) continue;
+        const curr = byCity.get(c);
+        if (curr === undefined || ev.price < curr) byCity.set(c, ev.price);
+      }
+
+      /* 依基準池固定城市順序：切換月份／日期時僅原地更新價格，不呼叫 insertBefore 搬動 10 張高解析圖片 */
+      const baseOrder = (_cachedPoolMeta && _cachedPoolMeta.cityOrder) || Array.from(byCity.keys());
+      const needReorder = _accordionOrderedPoolKey !== (_cachedPoolMeta ? _cachedPoolMeta.poolKey : "");
+      if (needReorder) {
+        _accordionOrderedPoolKey = _cachedPoolMeta ? _cachedPoolMeta.poolKey : "";
+        baseOrder.forEach((cityName, idx) => {
+          const entry = getOrCreateAccordionPanel(cityName);
+          if (rail.children[idx] !== entry.el) rail.insertBefore(entry.el, rail.children[idx] || null);
+        });
+      }
+
+      const visibleCities = baseOrder.filter((c) => byCity.has(c));
+      rail.classList.toggle("has-city-selection", Boolean(state.city) && byCity.has(state.city));
+      rail.classList.toggle("is-empty", !visibleCities.length);
+
+      if (!_accEmptyEl) {
+        _accEmptyEl = document.createElement("p");
+        _accEmptyEl.className = "gallery-note";
+        _accEmptyEl.hidden = true;
+        rail.appendChild(_accEmptyEl);
+      }
+
+      if (!visibleCities.length) {
+        _accPanelMap.forEach((entry) => { entry.el.hidden = true; });
+        setText(_accEmptyEl, (state.months.length || state.dateFrom || state.dateTo)
+          ? "此日期區間暫無直飛航班，請調整出發月份或日期範圍"
+          : "目前條件暫無直飛航班");
+        _accEmptyEl.hidden = false;
+        return;
+      }
+
+      _accEmptyEl.hidden = true;
+      if (state.city && byCity.has(state.city)) activeAccordionCity = state.city;
+      else if (!byCity.has(activeAccordionCity)) activeAccordionCity = visibleCities[0];
+
+      _openAccordionEl = null;
+      _accPanelMap.forEach((entry, cityName) => {
+        const minPrice = byCity.get(cityName);
+        if (minPrice === undefined) {
+          entry.el.hidden = true;
+          return;
+        }
+        const shortPrice = minPrice ? fmtDollar(minPrice) : "暫無";
+        const isOpen = cityName === activeAccordionCity;
+        entry.el.hidden = false;
+        setText(entry.miniPriceEl, shortPrice);
+        setText(entry.priceEl, shortPrice);
+        entry.el.classList.toggle("is-open", isOpen);
+        if (isOpen) {
+          _openAccordionEl = entry.el;
+          if (entry.imgEl && !entry.imgEl.getAttribute("fetchpriority")) {
+            entry.imgEl.setAttribute("fetchpriority", "high");
+          }
+        }
+        setAttr(entry.el, "aria-pressed", String(state.city === cityName));
+      });
+    }
+
+    function renderMonthChips(meta) {
+      const bar = el("date-filter-bar");
+      const chipsEl = el("month-chips");
+      if (!bar || !chipsEl) return;
+      const fromEl = el("f-date-from");
+      const toEl = el("f-date-to");
+      if (fromEl) {
+        if (DATA_MIN_DATE) setAttr(fromEl, "min", DATA_MIN_DATE); else if (fromEl.hasAttribute("min")) fromEl.removeAttribute("min");
+        if (DATA_MAX_DATE) setAttr(fromEl, "max", DATA_MAX_DATE); else if (fromEl.hasAttribute("max")) fromEl.removeAttribute("max");
+        if (fromEl.value !== state.dateFrom) fromEl.value = state.dateFrom;
+      }
+      if (toEl) {
+        if (DATA_MIN_DATE) setAttr(toEl, "min", DATA_MIN_DATE); else if (toEl.hasAttribute("min")) toEl.removeAttribute("min");
+        if (DATA_MAX_DATE) setAttr(toEl, "max", DATA_MAX_DATE); else if (toEl.hasAttribute("max")) toEl.removeAttribute("max");
+        if (toEl.value !== state.dateTo) toEl.value = state.dateTo;
+      }
+      const m = meta || _cachedPoolMeta;
+      const months = m ? m.monthsSorted : [];
+      if (!months.length) {
         bar.classList.add("hidden");
         return;
       }
-      const closeSvg = `<svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" aria-hidden="true"><path d="M18 6 6 18"/><path d="m6 6 12 12"/></svg>`;
-      bar.innerHTML = `<span>已套用條件：</span>` + items.map(
-        (it) => `<button class="active-pill" type="button" data-clear="${esc(it.key)}" aria-label="移除篩選：${esc(it.label)}">${esc(it.label)}${closeSvg}</button>`
-      ).join("");
       bar.classList.remove("hidden");
-      bar.querySelectorAll(".active-pill").forEach((btn) => {
-        btn.addEventListener("click", () => {
-          const k = btn.dataset.clear;
-          if (k === "country") {
-            state.country = "";
-            state.page = 1;
-            renderAll({ animateHero: false, animateRows: true });
-            resetStripScrollInstant();
-            return;
-          }
-          if (k === "city") {
-            state.city = "";
-            syncCitySelectionUi(null);
-            if (btnToggleChart.getAttribute("aria-expanded") === "true") renderTrendChart();
-          }
-          else if (k === "month") { state.month = ""; applyDateFilterChange(); return; }
-          else if (k === "dateRange") { state.dateFrom = ""; state.dateTo = ""; applyDateFilterChange(); return; }
-          else if (k === "viewMode") { state.viewMode = "deals"; syncViewModeUi(); }
-          else if (k === "holiday") {
-            state.holidayOpen = false;
-            state.holidayKeyword = "";
-            syncHolidayAria();
-            document.querySelectorAll("#holiday-chips .w-chip").forEach((b) => b.setAttribute("aria-pressed", String(b.dataset.lw === "")));
-            if (holDrawer) Motion.toggleDrawer(holDrawer, false);
-          }
-          else if (k === "lowPtoOnly") { state.lowPtoOnly = false; chipLowPto.setAttribute("aria-pressed", "false"); }
-          else if (k === "longTripOnly") { state.longTripOnly = false; chipLongTrip.setAttribute("aria-pressed", "false"); }
-          else if (k === "starredOnly") { state.starredOnly = false; btnStarOnly.setAttribute("aria-pressed", "false"); }
-          else if (k === "groupDates") { state.groupDates = true; btnGroupDates.setAttribute("aria-pressed", "true"); }
-          else if (k === "search" || k === "airline" || k === "carrier" || k === "origin" || k === "tierFilter") {
-            state[k] = "";
-            const mapId = { search: "f-search", airline: "f-airline", carrier: "f-carrier", origin: "f-origin", tierFilter: "f-tier" };
-            const inputEl = document.getElementById(mapId[k]);
-            if (inputEl) inputEl.value = "";
-            updateMoreFiltersBadge();
-          }
-          state.page = 1;
-          renderTableSection(getBasePool(), { animateRows: true });
-        });
-      });
-    }
-
-    function resetAllFilters(opts = {}) {
-      const { viewMode = "deals", keepStarred = false } = opts;
-      resetStateToDefaults(false);
-      state.viewMode = viewMode;
-      state.starredOnly = keepStarred;
-      expandedGroups.clear();
-      syncControlsFromState({ syncHolidayDrawer: false });
-      if (holDrawer) Motion.toggleDrawer(holDrawer, false);
-      if (moreDrawer) {
-        btnMore.setAttribute("aria-expanded", "false");
-        Motion.toggleDrawer(moreDrawer, false);
-      }
-      if (chartDrawer) {
-        btnToggleChart.setAttribute("aria-expanded", "false");
-        Motion.toggleDrawer(chartDrawer, false);
-      }
-      syncCitySelectionUi(null);
-      renderAll({ animateHero: false, animateRows: true });
-      resetStripScrollInstant();
-    }
-
-    btnReset.addEventListener("click", () => resetAllFilters());
-
-    document.querySelectorAll("button.sort-btn").forEach((btn) => {
-      btn.addEventListener("click", () => {
-        const key = btn.dataset.sort;
-        if (state.sortKey === key) state.sortDir = state.sortDir === "asc" ? "desc" : "asc";
-        else { state.sortKey = key; state.sortDir = "asc"; }
-        syncSortIndicators();
-        state.page = 1;
-        renderTableSection(getBasePool(), { animateRows: true });
-      });
-    });
-
-    const mobileSortEl = document.getElementById("mobile-sort");
-    if (mobileSortEl) {
-      mobileSortEl.addEventListener("change", () => {
-        const [k, d] = mobileSortEl.value.split(":");
-        state.sortKey = k || "price";
-        state.sortDir = d || "asc";
-        syncSortIndicators();
-        state.page = 1;
-        renderTableSection(getBasePool(), { animateRows: true });
-      });
-    }
-
-    function updateStarCount() {
-      let n = 0;
-      starredSet.forEach((k) => { if (VALID_DEAL_KEYS.has(k)) n++; });
-      document.getElementById("star-count").textContent = String(n);
-    }
-    function syncStarButtons(key, pressed) {
-      document.querySelectorAll("#hero-grid .gr-star-btn, #offers-tbody .star-btn").forEach((b) => {
-        if (b.dataset.star === key) {
-          b.setAttribute("aria-pressed", String(pressed));
-          const tr = b.closest("tr");
-          if (tr) tr.classList.toggle("is-starred", Boolean(pressed));
-        }
-      });
-    }
-    function toggleStar(key, btnEl) {
-      const nowStarred = !starredSet.has(key);
-      if (nowStarred) starredSet.add(key);
-      else starredSet.delete(key);
-      try { localStorage.setItem(STAR_STORAGE_KEY, JSON.stringify(Array.from(starredSet))); } catch (_) {}
-      updateStarCount();
-      syncStarButtons(key, nowStarred);
-      if (state.starredOnly) {
-        let focusRestore = null;
-        if (btnEl && btnEl.closest("#offers-tbody")) {
-          const allBtns = Array.from(document.querySelectorAll("#offers-tbody .star-btn"));
-          focusRestore = { type: "star", key, index: allBtns.indexOf(btnEl) };
-        }
-        renderTableSection(getBasePool(), { animateRows: true, focusRestore });
-      } else if (btnEl) {
-        Motion.popStar(btnEl);
-      } else {
-        renderTableSection(getBasePool(), { animateRows: false });
-      }
-    }
-    function starSvg() {
-      return `<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><polygon points="12 2 15.09 8.26 22 9.27 17 14.14 18.18 21.02 12 17.77 5.82 21.02 7 14.14 2 9.27 8.91 8.26 12 2"/></svg>`;
-    }
-
-    function scrollToExplorerTop() {
-      const well = document.getElementById("flight-explorer");
-      if (!well) return;
-      const top = Math.max(0, window.scrollY + well.getBoundingClientRect().top - 12);
-      if (window.scrollY > top) {
-        const reduce = reducedMotionMq && reducedMotionMq.matches;
-        window.scrollTo({ top, behavior: reduce ? "auto" : "smooth" });
-      }
-    }
-
-    function matchesContextFilters(ev, kw) {
-      const o = ev.o;
-      if (!matchesDateFilter(o)) return false;
-      if (state.country && o.dest_country !== state.country) return false;
-      if (state.city && o.dest_city_name !== state.city) return false;
-      if (state.holidayOpen && o.trip_category !== "holiday") return false;
-      if (state.holidayKeyword && !o.holiday_label.includes(state.holidayKeyword)) return false;
-      if (state.lowPtoOnly && o.pto_days > 2) return false;
-      if (state.longTripOnly && o.total_days < 5) return false;
-      if (state.starredOnly && !starredSet.has(o.deal_key)) return false;
-      if (state.airline && o.airline_name !== state.airline) return false;
-      if (state.carrier && o.carrier_type !== state.carrier) return false;
-      if (state.origin && o.origin !== state.origin) return false;
-      if (state.tierFilter === "S" && ev.tier !== "S") return false;
-      if (state.tierFilter === "SA" && ev.tier !== "S" && ev.tier !== "A") return false;
-      if (kw && !o.search_hay.includes(kw)) return false;
-      return true;
-    }
-
-    function renderEmptyState(pool, contextPool, kw) {
-      const el = document.getElementById("empty-state");
-      if (!el) return;
-      let msg = "";
-      const actions = [];
-      const hasExtraFilters = Boolean(
-        state.month || state.dateFrom || state.dateTo ||
-        state.country || state.city || state.holidayOpen || state.lowPtoOnly || state.longTripOnly ||
-        state.search || state.airline || state.carrier || state.origin || state.tierFilter
+      const items = [{ ym: "", label: "全部月份" }].concat(
+        months.map((ym, idx) => ({ ym, label: formatMonthPillLabel(ym, months[idx - 1]) }))
       );
+      const nextMonths = new Set(items.map((it) => it.ym));
+      _monthBtnMap.forEach((btn, ym) => {
+        if (!nextMonths.has(ym)) {
+          btn.remove();
+          _monthBtnMap.delete(ym);
+        }
+      });
+      items.forEach(({ ym, label }, idx) => {
+        let btn = _monthBtnMap.get(ym);
+        if (!btn) {
+          btn = document.createElement("button");
+          btn.className = "e-chip";
+          btn.type = "button";
+          btn.dataset.month = ym;
+          btn.addEventListener("click", () => {
+            const picked = btn.dataset.month || "";
+            if (!picked) {
+              if (!_monthSet.size && !state.dateFrom && !state.dateTo) return;
+              setSelectedMonths([]);
+            } else if (_monthSet.has(picked)) {
+              setSelectedMonths(state.months.filter((mKey) => mKey !== picked));
+            } else {
+              setSelectedMonths(state.months.concat(picked));
+            }
+            state.dateFrom = "";
+            state.dateTo = "";
+            state.page = 1;
+            /* 首幀即時翻轉按鈕高亮（INP < 10ms），並以序號守衛合併快速連點 */
+            _monthBtnMap.forEach((b, mKey) => setAttr(b, "aria-pressed", String(isMonthChipPressed(mKey))));
+            const seq = ++_monthClickSeq;
+            requestAnimationFrame(() => {
+              if (seq !== _monthClickSeq) return;
+              renderAll({ animateRows: false });
+            });
+          });
+          _monthBtnMap.set(ym, btn);
+        }
+        setText(btn, label);
+        setAttr(btn, "aria-pressed", String(isMonthChipPressed(ym)));
+        if (chipsEl.children[idx] !== btn) chipsEl.insertBefore(btn, chipsEl.children[idx] || null);
+      });
+    }
 
-      if (OFFERS.length === 0) {
-        msg = "本期掃描尚未收集到直飛航班資料，請稍後再查看最新報表。";
-      } else if (pool.length === 0 && state.excludeRedEye) {
-        msg = `目前開啟「排除紅眼航班」，已過濾全部 ${OFFERS.length.toLocaleString("zh-TW")} 筆班次。`;
-        actions.push({ action: "show-redeye", label: `顯示含紅眼班機（${OFFERS.length.toLocaleString("zh-TW")} 筆）`, primary: true });
-      } else if (state.starredOnly) {
-        const starredInPool = pool.filter((e) => starredSet.has(e.o.deal_key)).length;
-        const starredTotal = OFFERS.filter((o) => starredSet.has(o.deal_key)).length;
-        if (starredInPool === 0 && starredTotal > 0 && state.excludeRedEye) {
-          msg = `目前已收藏 ${starredTotal.toLocaleString("zh-TW")} 筆紅眼航班，因開啟「排除紅眼航班」而被隱藏。`;
-          actions.push({ action: "show-redeye", label: `顯示含紅眼班機（${starredTotal.toLocaleString("zh-TW")} 筆）`, primary: true });
-          actions.push({ action: "clear-starred", label: "取消僅看收藏", primary: false });
-        } else if (starredInPool === 0) {
-          msg = "目前尚未收藏任何航班，點選任一航班左側的星號即可加入收藏比價。";
-          actions.push({ action: "clear-starred", label: "返回航班清單", primary: true });
-        } else {
-          msg = `目前已收藏 ${starredInPool.toLocaleString("zh-TW")} 筆航班，但與目前其他篩選條件沒有交集。`;
-          actions.push({ action: "starred-all", label: `顯示全部收藏（${starredInPool.toLocaleString("zh-TW")} 筆）`, primary: true });
-          actions.push({ action: "clear-starred", label: "取消僅看收藏", primary: false });
-        }
-      } else if (state.viewMode === "deals" && contextPool.length > 0) {
-        msg = `目前條件沒有達標特價，但仍有 ${contextPool.length.toLocaleString("zh-TW")} 筆一般報價可供參考。`;
-        actions.push({ action: "view-all", label: `查看 ${contextPool.length.toLocaleString("zh-TW")} 筆一般報價`, primary: true });
-        if (hasExtraFilters) actions.push({ action: "reset-all", label: "重設全部篩選", primary: false });
-      } else if (state.viewMode === "inv" && contextPool.length > 0) {
-        const dealsInCtx = contextPool.filter((e) => e.isValueDeal).length;
-        msg = `目前條件沒有「傳航比廉航便宜」的班次（同條件仍有 ${contextPool.length.toLocaleString("zh-TW")} 筆航班）。`;
-        if (dealsInCtx > 0) {
-          actions.push({ action: "view-deals", label: `改看特價精選（${dealsInCtx.toLocaleString("zh-TW")} 筆）`, primary: true });
-        } else {
-          actions.push({ action: "view-all", label: `查看全部 ${contextPool.length.toLocaleString("zh-TW")} 筆航班`, primary: true });
-        }
-        if (hasExtraFilters) actions.push({ action: "reset-all", label: "重設全部篩選", primary: false });
-      } else {
-        const labels = getActiveFilterItems()
-          .filter((it) => it.key !== "groupDates")
-          .map((it) => it.label);
-        const redeyeMatches = state.excludeRedEye
-          ? OFFERS.map(evalRow).filter((ev) => matchesContextFilters(ev, kw) && (state.viewMode === "all" || (state.viewMode === "inv" ? ev.isInv : ev.isValueDeal))).length
-          : 0;
-        msg = labels.length
-          ? `目前篩選條件（${labels.join("、")}）沒有符合的直飛航班。`
-          : "目前條件沒有符合的直飛航班。";
-        if (redeyeMatches > 0) {
-          actions.push({ action: "show-redeye", label: `顯示含紅眼班機（${redeyeMatches.toLocaleString("zh-TW")} 筆）`, primary: true });
-          actions.push({ action: "reset-all", label: "重設全部篩選", primary: false });
-        } else {
-          const totalDeals = pool.filter((e) => e.isValueDeal).length;
-          if (hasExtraFilters && totalDeals > 0) {
-            actions.push({ action: "reset-all", label: "重設全部篩選", primary: true });
-          } else if (pool.length > 0) {
-            actions.push({ action: "reset-view-all", label: `查看全部 ${pool.length.toLocaleString("zh-TW")} 筆航班`, primary: true });
+    function syncToolbarActionsVisibility() {
+      const actions = el("toolbar-actions");
+      if (actions) {
+        actions.hidden = Boolean(mobileToolbarMq.matches);
+      }
+    }
+
+    function syncResponsiveToolbar() {
+      const isNarrow = Boolean(mobileToolbarMq.matches);
+      const dateGroup = el("date-range-group");
+      const dateBar = el("date-filter-bar");
+      const mobileDateSlot = el("mobile-date-slot");
+      const shareBtn = el("btn-share-link");
+      const actions = el("toolbar-actions");
+      const resetBtn = el("btn-reset");
+      const mobileDrawerActions = el("mobile-drawer-actions");
+      const viewPrimaryRow = el("view-primary-row");
+      const quickChips = el("quick-chips");
+      const starredBtn = el("btn-starred-only");
+      const toggleChartBtn = el("btn-toggle-chart");
+
+      if (starredBtn && viewPrimaryRow && quickChips) {
+        if (isNarrow) {
+          if (starredBtn.parentElement !== viewPrimaryRow) viewPrimaryRow.appendChild(starredBtn);
+        } else if (starredBtn.parentElement !== quickChips) {
+          if (toggleChartBtn && toggleChartBtn.parentElement === quickChips) {
+            quickChips.insertBefore(starredBtn, toggleChartBtn);
+          } else {
+            quickChips.appendChild(starredBtn);
           }
         }
       }
 
-      const btnsHtml = actions.length
-        ? `<div class="empty-actions">${actions.map((a) => `<button type="button" class="${a.primary ? "empty-btn-primary" : "w-chip"}" data-empty-action="${esc(a.action)}">${esc(a.label)}</button>`).join("")}</div>`
-        : "";
-      el.innerHTML = `<p class="empty-msg">${esc(msg)}</p>${btnsHtml}`;
+      if (dateGroup && dateBar && mobileDateSlot) {
+        if (isNarrow) {
+          if (dateGroup.parentElement !== mobileDateSlot) mobileDateSlot.appendChild(dateGroup);
+          mobileDateSlot.hidden = false;
+        } else {
+          if (dateGroup.parentElement !== dateBar) dateBar.appendChild(dateGroup);
+          mobileDateSlot.hidden = true;
+        }
+      }
+      if (shareBtn && resetBtn && actions && mobileDrawerActions) {
+        if (isNarrow) {
+          if (shareBtn.parentElement !== mobileDrawerActions) mobileDrawerActions.appendChild(shareBtn);
+          if (resetBtn.parentElement !== mobileDrawerActions) mobileDrawerActions.appendChild(resetBtn);
+          mobileDrawerActions.hidden = false;
+        } else {
+          if (shareBtn.parentElement !== actions) actions.appendChild(shareBtn);
+          if (resetBtn.parentElement !== actions) actions.appendChild(resetBtn);
+          mobileDrawerActions.hidden = true;
+        }
+      }
+      syncToolbarActionsVisibility();
     }
 
-    document.getElementById("empty-state").addEventListener("click", (evt) => {
-      const btn = evt.target.closest("[data-empty-action]");
-      if (!btn) return;
-      const act = btn.dataset.emptyAction;
-      if (act === "show-redeye") {
-        if (state.excludeRedEye) toggleRedEyeMode();
-      } else if (act === "view-all") {
-        setViewMode("all");
-      } else if (act === "view-deals") {
-        setViewMode("deals");
-      } else if (act === "clear-starred") {
-        state.starredOnly = false;
-        btnStarOnly.setAttribute("aria-pressed", "false");
-        state.page = 1;
-        renderTableSection(getBasePool(), { animateRows: true });
-      } else if (act === "starred-all") {
-        resetAllFilters({ viewMode: "all", keepStarred: true });
-      } else if (act === "reset-view-all") {
-        resetAllFilters({ viewMode: "all" });
-      } else if (act === "reset-all") {
-        resetAllFilters({ viewMode: "deals" });
+    function handleClearFilterClick(btn, k) {
+      const barInner = el("active-filters-inner");
+      const resetBtn = el("btn-reset");
+      const wasFocused = document.activeElement === btn;
+      const neighbor = btn.nextElementSibling || btn.previousElementSibling;
+      const neighborKey = neighbor && neighbor.dataset ? neighbor.dataset.clear : "";
+      if (k === "__all__" || k === "search") clearTimeout(_searchTimer);
+      if (k === "__all__") { resetStateToDefaults(false); expandedGroups.clear(); }
+      else if (k === "country") state.country = "";
+      else if (k === "city") state.city = "";
+      else if (k === "month") setSelectedMonths([]);
+      else if (k === "dateRange") { state.dateFrom = ""; state.dateTo = ""; }
+      else if (k === "viewMode") state.viewMode = "deals";
+      else if (k === "holiday") { state.holidayOpen = false; state.holidayKeyword = ""; }
+      else if (k === "lowPtoOnly") state.lowPtoOnly = false;
+      else if (k === "longTripOnly") state.longTripOnly = false;
+      else if (k === "starredOnly") state.starredOnly = false;
+      else if (k === "groupDates") state.groupDates = true;
+      else if (k === "search" || k === "airline" || k === "carrier" || k === "origin" || k === "tierFilter") state[k] = "";
+      state.page = 1;
+      renderAll({ animateRows: k === "__all__" || k === "country" || k === "city" || k === "origin" || k === "viewMode" });
+      if (wasFocused && barInner) {
+        const remainingBtns = Array.from(barInner.querySelectorAll("button[data-clear]"));
+        const target = (neighborKey && remainingBtns.find((b) => b.dataset.clear === neighborKey))
+          || remainingBtns.find((b) => b.dataset.clear !== "__all__")
+          || remainingBtns[0]
+          || null;
+        const canFocusReset = resetBtn && !resetBtn.disabled && !resetBtn.classList.contains("hidden") && !resetBtn.closest("[hidden]") && !resetBtn.closest(".drawer-collapse:not(.is-open)");
+        const fallback = canFocusReset ? resetBtn : el("view-deals");
+        const focusEl = target || fallback;
+        if (focusEl && typeof focusEl.focus === "function") focusEl.focus({ preventScroll: true });
       }
-      const emptyEl = document.getElementById("empty-state");
-      if (emptyEl && emptyEl.classList.contains("hidden")) {
-        const well = document.getElementById("flight-explorer");
-        if (well) well.focus({ preventScroll: true });
-      }
-    });
-
-    /* Bone Well Flight Table */
-    function renderTableSection(pool, opts = {}) {
-      const { animateRows = false, expandedGroupKey = null, focusRestore = null } = opts;
-      const kw = state.search.toLowerCase();
-
-      // 先套用「除了檢視範圍之外」的所有情境條件，讓「傳航比廉航便宜 (N)」的數字 100% 反映點下去能看到的筆數
-      const contextPool = pool.filter((ev) => matchesContextFilters(ev, kw));
-
-      const invAvailable = contextPool.filter((e) => e.isInv).length;
-      document.getElementById("inv-count").textContent = String(invAvailable);
-
-      const filtered = contextPool.filter((ev) => {
-        if (state.viewMode === "inv") return ev.isInv;
-        if (state.viewMode === "deals") return ev.isValueDeal;
-        return true;
-      });
-
-      const dir = state.sortDir === "asc" ? 1 : -1;
-      const compareEv = (a, b) => {
-        if (state.sortKey === "depart_date") return a.o.depart_date.localeCompare(b.o.depart_date) * dir;
-        if (state.sortKey === "pto_days") return ((a.o.pto_days - b.o.pto_days) || (a.price - b.price)) * dir;
-        return ((a.price - b.price) || (a.o.pto_days - b.o.pto_days)) * dir;
-      };
-
-      let units = [];
-      if (state.groupDates && !state.starredOnly) {
-        const map = new Map();
-        filtered.forEach((ev) => {
-          const gKey = `${ev.o.origin}|${ev.o.dest}|${ev.o.airline_name}`;
-          if (!map.has(gKey)) map.set(gKey, []);
-          map.get(gKey).push(ev);
-        });
-        map.forEach((items, gKey) => {
-          // 折疊時優先以最低實付價作為代表列，確保與上方城市卡片金額 100% 一致
-          items.sort((a, b) => (a.price - b.price) || (a.o.pto_days - b.o.pto_days));
-          units.push({ gKey, primary: items[0], extras: items.slice(1) });
-        });
-        units.sort((u1, u2) => compareEv(u1.primary, u2.primary));
-      } else {
-        filtered.sort(compareEv);
-        units = filtered.map((ev) => ({ gKey: ev.o.deal_key, primary: ev, extras: [] }));
-      }
-
-      const totalUnits = units.length;
-      const totalPages = Math.max(1, Math.ceil(totalUnits / PAGE_SIZE));
-      _lastTotalPages = totalPages;
-      state.page = Math.min(state.page, totalPages);
-      const start = (state.page - 1) * PAGE_SIZE;
-      const pageUnits = units.slice(start, start + PAGE_SIZE);
-
-      const sCnt = filtered.filter((x) => x.tier === "S").length;
-      const statusEl = document.getElementById("result-status");
-      const nextStatus = `${filtered.length.toLocaleString("zh-TW")} 筆航班，必搶 ${sCnt} 筆`;
-      const statusChanged = statusEl.textContent !== nextStatus;
-      statusEl.textContent = nextStatus;
-      if (animateRows && statusChanged) Motion.pulseStatus(statusEl);
-      renderActiveFilters();
-      syncStateToHash();
-
-      const emptyEl = document.getElementById("empty-state");
-      const tableWrap = document.getElementById("offers-table-wrap");
-      const pagerEl = document.getElementById("offers-pager");
-      const isEmpty = totalUnits === 0;
-      if (emptyEl) {
-        emptyEl.classList.toggle("hidden", !isEmpty);
-        if (isEmpty) renderEmptyState(pool, contextPool, kw);
-      }
-      if (tableWrap) tableWrap.classList.toggle("hidden", isEmpty);
-      if (pagerEl) pagerEl.classList.toggle("hidden", isEmpty);
-
-      function renderRowHtml(ev, isChild, gKey, extraCount) {
-        const o = ev.o;
-        const isStarred = starredSet.has(o.deal_key);
-        const holShort = o.holiday_label.replace(/（\d+天）/, "");
-
-        let flag = "";
-        if (o.is_deal && o.is_historical_low_90d) flag = `<span class="w-mark-s">90天新低</span>`;
-        else if (o.is_deal && o.is_single_day_plunge) flag = `<span class="w-mark-s">跳水 -${fmtDollar(o.single_day_drop_twd)}</span>`;
-        else if (ev.tier === "S") flag = `<span class="w-mark-s">必搶</span>`;
-        else if (ev.isInv) {
-          const invTarget = o.min_lcc_airline ? `比${esc(o.min_lcc_airline)}省 ${fmtDollar(ev.invDiff)}` : `倒贏廉航 ${fmtDollar(ev.invDiff)}`;
-          flag = `<span class="w-mark-outline">${invTarget}</span>`;
-        }
-
-        const isExp = expandedGroups.has(gKey);
-        const expandBtn = (!isChild && extraCount > 0)
-          ? `<div><button class="expand-btn" type="button" data-group="${esc(gKey)}" aria-expanded="${isExp}">${isExp ? "收合日期" : `+${extraCount} 個日期`}</button></div>`
-          : "";
-
-        const ptoMetaParts = [];
-        if (holShort) ptoMetaParts.push(`<span class="nowrap">${esc(holShort)}</span>`);
-        if (o.dest_holidays.length) ptoMetaParts.push(`<span class="pto-dest-hol">(${esc(o.dest_holidays[0])})</span>`);
-        const ptoSub = ptoMetaParts.length ? `<div class="cell-sub pto-meta">${ptoMetaParts.join("")}</div>` : "";
-        const slot = classifyDepSlot(o.depart_time);
-        const timeMark = o.is_red_eye
-          ? ` <span class="w-mark-outline">紅眼</span>`
-          : (slot.key === "evening"
-            ? `<span class="w-mark-evening">晚去</span>`
-            : (slot.label ? ` · ${slot.label}` : ""));
-        const arrPart = o.arrival_time && o.arrival_time !== "--:--" ? `→${esc(o.arrival_time)}` : "";
-        const durPart = o.duration_minutes > 0 ? ` (${fmtDuration(o.duration_minutes)})` : "";
-        const ctypeZh = o.carrier_type === "lcc" ? "廉航" : (o.carrier_type === "fsc" ? "傳航" : "未分類");
-        const saveText = ev.foldLabel ? `省 ${fmtDollar(ev.saveAmt)} (${ev.foldLabel})` : `省 ${fmtDollar(ev.saveAmt)}`;
-        const saveSub = ev.refPrice > ev.price && ev.saveAmt > 0
-          ? `<div class="cell-sub"><span class="price-strike">${fmtDollar(ev.refPrice)}</span><span class="save-strong">${saveText}</span></div>`
-          : "";
-        const gInfo = parseGoogleNote(o.google_note);
-        const gPill = gInfo
-          ? `<span class="g-pill${gInfo.isHigh ? " is-high" : ""}">${esc(gInfo.badge)}</span>`
-          : "";
-        let metaSub = "";
-        if (ev.bagAdded) {
-          const bagLine = `含 20kg 估 +${fmtDollar(o.bag_fee_added)}`;
-          const bareLine = gInfo && gInfo.refShort
-            ? `不含行李 ${fmtDollar(o.price)} · ${gInfo.refShort}`
-            : `不含行李 ${fmtDollar(o.price)}`;
-          metaSub = `<div class="cell-sub cell-bag-note">${esc(bagLine)}</div><div class="cell-sub cell-bare-note">${esc(bareLine)}</div>`;
-        } else if (gInfo && gInfo.refRaw) {
-          metaSub = `<div class="cell-sub cell-bag-note">${esc(`Google ${gInfo.refRaw}`)}</div>`;
-        }
-
-        const rowClasses = [isChild ? "child-row" : "", isStarred ? "is-starred" : ""].filter(Boolean).join(" ");
-        return `
-          <tr class="${rowClasses}"${isChild ? ` data-parent-group="${esc(gKey)}"` : ""}>
-            <td class="col-route">
-              <div class="route-wrap">
-                <button class="star-btn" type="button" data-star="${esc(o.deal_key)}" aria-pressed="${isStarred}" aria-label="收藏 ${esc(o.dest_city_name)} ${esc(o.airline_name)}">${starSvg()}</button>
-                <div class="route-info">
-                  <span class="route-title">${isChild ? `<span class="child-branch" aria-hidden="true">↳</span>` : ""}<span class="cell-main">${esc(o.origin)} → ${esc(o.dest)}</span><span class="cell-sub">${esc(o.dest_city_name)}</span></span>
-                  ${flag}
-                </div>
-              </div>
-            </td>
-            <td class="col-airline">
-              <div class="airline-head"><span class="cell-main">${esc(o.airline_name)}</span><span class="carrier-tag${o.carrier_type === "fsc" ? " is-fsc" : ""}">${ctypeZh}</span></div>
-              <div class="cell-sub">去程 ${esc(o.depart_time)}${arrPart}${durPart}${timeMark}</div>
-            </td>
-            <td class="nowrap col-dates">
-              <div>${shortDate(o.depart_date)} – ${shortDate(o.return_date)}</div>
-              ${expandBtn}
-            </td>
-            <td class="col-pto">
-              <div class="cell-main nowrap">請 ${o.pto_days} 休 ${o.total_days}</div>
-              ${ptoSub}
-            </td>
-            <td class="col-price">
-              <div class="price-head">
-                <span class="price-fig">${fmtDollar(ev.price)}</span>
-                ${gPill}
-              </div>
-              ${saveSub}
-              ${metaSub}
-            </td>
-            <td class="num-col col-actions">
-              <div class="action-stack">
-                <a class="w-link" href="${esc(safeUrl(o.booking_url))}" target="_blank" rel="noopener noreferrer">Google 訂票</a>
-                <div class="compare-links">
-                  <a class="w-sub-link" href="${esc(safeUrl(o.skyscanner_url))}" target="_blank" rel="noopener noreferrer">Skyscanner</a>
-                  <span class="compare-sep" aria-hidden="true">·</span>
-                  <a class="w-sub-link" href="${esc(safeUrl(o.tripcom_url))}" target="_blank" rel="noopener noreferrer">Trip.com</a>
-                </div>
-              </div>
-            </td>
-          </tr>
-        `;
-      }
-
-      const htmlParts = [];
-      pageUnits.forEach((u) => {
-        htmlParts.push(renderRowHtml(u.primary, false, u.gKey, u.extras.length));
-        if (u.extras.length && expandedGroups.has(u.gKey)) {
-          u.extras.forEach((childEv) => htmlParts.push(renderRowHtml(childEv, true, u.gKey, 0)));
-        }
-      });
-
-      const tbody = document.getElementById("offers-tbody");
-      tbody.innerHTML = htmlParts.join("");
-
-      document.getElementById("pager-info").textContent =
-        isEmpty ? "" : `第 ${state.page} / ${totalPages} 頁 (${totalUnits} 列)`;
-      document.getElementById("prev-page").disabled = state.page <= 1;
-      document.getElementById("next-page").disabled = state.page >= totalPages;
-
-      if (focusRestore) {
-        Motion.revealWellNow();
-        let targetEl = null;
-        if (focusRestore.type === "expand") {
-          targetEl = Array.from(tbody.querySelectorAll(".expand-btn")).find((b) => b.dataset.group === focusRestore.key) || null;
-        } else if (focusRestore.type === "star") {
-          const stars = Array.from(tbody.querySelectorAll(".star-btn"));
-          targetEl = stars.find((b) => b.dataset.star === focusRestore.key)
-            || (stars.length ? stars[Math.min(Math.max(0, focusRestore.index), stars.length - 1)] : null)
-            || (emptyEl ? emptyEl.querySelector("button") : null)
-            || btnStarOnly;
-        }
-        if (targetEl && typeof targetEl.focus === "function") targetEl.focus({ preventScroll: true });
-      }
-
-      if (expandedGroupKey) Motion.animateTableRows(tbody, expandedGroupKey);
-      else if (animateRows) Motion.animateTableRows(tbody, null);
     }
 
-    document.getElementById("offers-tbody").addEventListener("click", (evt) => {
-      const starBtn = evt.target.closest(".star-btn");
-      if (starBtn) {
-        toggleStar(starBtn.dataset.star, starBtn);
+    function renderActiveFilters() {
+      const items = getActiveFilterItems();
+      const hasActive = items.length > 0 || expandedGroups.size > 0 || state.sortKey !== "price" || state.sortDir !== "asc";
+      const resetBtn = el("btn-reset");
+      resetBtn.disabled = !hasActive;
+      resetBtn.classList.toggle("hidden", !hasActive);
+      syncToolbarActionsVisibility();
+      const barWrap = el("active-filters-bar");
+      const barInner = el("active-filters-inner");
+
+      const existing = new Map();
+      Array.from(barInner.querySelectorAll("button[data-clear]")).forEach((b) => existing.set(b.dataset.clear, b));
+      const nextKeys = new Set(items.map((p) => p.key));
+      if (items.length >= 2) nextKeys.add("__all__");
+
+      existing.forEach((btn, key) => {
+        if (!nextKeys.has(key)) btn.remove();
+      });
+
+      if (!items.length) {
+        setDrawerState(barWrap, false);
         return;
       }
-      const expandBtn = evt.target.closest(".expand-btn");
-      if (expandBtn) {
-        const gk = expandBtn.dataset.group;
-        const opening = !expandedGroups.has(gk);
-        if (opening) expandedGroups.add(gk);
-        else expandedGroups.delete(gk);
-        renderTableSection(getBasePool(), {
-          animateRows: false,
-          expandedGroupKey: opening ? gk : null,
-          focusRestore: { type: "expand", key: gk }
+
+      items.forEach((p, idx) => {
+        const text = `${p.label} ×`;
+        let btn = existing.get(p.key);
+        if (btn) {
+          btn.classList.remove("is-new");
+          if (btn.textContent !== text) btn.textContent = text;
+          setAttr(btn, "aria-label", `移除篩選：${p.label}`);
+          if (barInner.children[idx] !== btn) barInner.insertBefore(btn, barInner.children[idx] || null);
+        } else {
+          btn = document.createElement("button");
+          btn.className = "active-pill is-new";
+          btn.type = "button";
+          btn.dataset.clear = p.key;
+          btn.setAttribute("aria-label", `移除篩選：${p.label}`);
+          btn.textContent = text;
+          barInner.insertBefore(btn, barInner.children[idx] || null);
+        }
+      });
+
+      if (items.length >= 2) {
+        let clearAllBtn = existing.get("__all__");
+        if (!clearAllBtn) {
+          clearAllBtn = document.createElement("button");
+          clearAllBtn.className = "quiet-action";
+          clearAllBtn.type = "button";
+          clearAllBtn.dataset.clear = "__all__";
+          clearAllBtn.textContent = "清除全部";
+        }
+        if (barInner.children[items.length] !== clearAllBtn) barInner.insertBefore(clearAllBtn, barInner.children[items.length] || null);
+      }
+      setDrawerState(barWrap, true);
+    }
+
+    function ensureFolioScaffold() {
+      if (_folioUi) return _folioUi;
+      const box = el("folio-preview");
+      box.innerHTML = `
+        <div class="folio-body" data-f="empty" hidden>
+          <p class="gallery-note">請在左側點選任一航班以檢視詳細拆解與同日選擇。</p>
+        </div>
+        <div data-f="content">
+          <div class="folio-photo-wrap">
+            <img class="folio-photo is-active" data-f="photo0" alt="" referrerpolicy="no-referrer" decoding="async" />
+            <img class="folio-photo" data-f="photo1" alt="" referrerpolicy="no-referrer" decoding="async" />
+            <div class="folio-photo-scrim" aria-hidden="true"></div>
+            <div class="folio-photo-caption">
+              <div class="folio-cap-en" data-f="cap-en"></div>
+              <div class="folio-cap-city" data-f="cap-city"></div>
+            </div>
+          </div>
+          <div class="folio-body">
+            <div class="folio-row"><span>去程航班</span><strong data-f="dep"></strong></div>
+            <div class="folio-row" data-f="ret-row"><span>回程班次</span><strong data-f="ret"></strong></div>
+            <div class="folio-row"><span>去回日期與請假</span><strong data-f="dates"></strong></div>
+            <div class="folio-row"><span>機票原價（不含托運）</span><strong data-f="bare"></strong></div>
+            <div class="folio-row"><span>20kg 行李估計</span><strong data-f="bag"></strong></div>
+            <div class="folio-row"><span data-f="total-label">實付總價</span><strong><span class="folio-price-em" data-f="total-num"></span><span data-f="total-delta"></span></strong></div>
+            <div data-f="note-slot"></div>
+            <div class="folio-foot" role="group" aria-label="比價與訂票連結">
+              <a class="btn-primary folio-cta" data-f="cta-gf" href="#" target="_blank" rel="noopener noreferrer" aria-label="前往 Google Flights 比價">Google Flights</a>
+              <a class="btn-secondary folio-cta" data-f="cta-sky" href="#" target="_blank" rel="noopener noreferrer" aria-label="前往 Skyscanner 比價">Skyscanner</a>
+              <a class="btn-secondary folio-cta" data-f="cta-trip" href="#" target="_blank" rel="noopener noreferrer" aria-label="前往 Trip.com 比價">Trip.com</a>
+            </div>
+          </div>
+        </div>
+      `;
+      const q = (k) => box.querySelector(`[data-f="${k}"]`);
+      _folioUi = {
+        empty: q("empty"),
+        content: q("content"),
+        photos: [q("photo0"), q("photo1")],
+        capEn: q("cap-en"),
+        capCity: q("cap-city"),
+        dep: q("dep"),
+        retRow: q("ret-row"),
+        ret: q("ret"),
+        dates: q("dates"),
+        bare: q("bare"),
+        bag: q("bag"),
+        totalLabel: q("total-label"),
+        totalNum: q("total-num"),
+        totalDelta: q("total-delta"),
+        noteSlot: q("note-slot"),
+        ctaGf: q("cta-gf"),
+        ctaSky: q("cta-sky"),
+        ctaTrip: q("cta-trip")
+      };
+      return _folioUi;
+    }
+
+    function updateFolioPhoto(ui, imgUrl, altText) {
+      const photoUrl = safeUrl(imgUrl);
+      const seq = ++_folioPhotoSeq;
+      if (photoUrl === "#") {
+        _folioPhotoUrl = "";
+        ui.photos.forEach((img) => {
+          img.classList.remove("is-active");
+          img.removeAttribute("src");
+          img.alt = "";
         });
+        return;
       }
-    });
+      if (photoUrl === _folioPhotoUrl) return;
+      if (!_folioPhotoUrl || prefersReducedMotion()) {
+        _folioPhotoUrl = photoUrl;
+        const img = ui.photos[_folioPhotoSlot];
+        img.src = photoUrl;
+        img.alt = altText;
+        img.classList.add("is-active");
+        ui.photos[1 - _folioPhotoSlot].classList.remove("is-active");
+        return;
+      }
+      const nextSlot = 1 - _folioPhotoSlot;
+      const nextImg = ui.photos[nextSlot];
+      const curImg = ui.photos[_folioPhotoSlot];
+      const commit = () => {
+        if (seq !== _folioPhotoSeq) return;
+        _folioPhotoUrl = photoUrl;
+        nextImg.classList.add("is-active");
+        curImg.classList.remove("is-active");
+        _folioPhotoSlot = nextSlot;
+      };
+      nextImg.alt = altText;
+      nextImg.src = photoUrl;
+      if (typeof nextImg.decode === "function") {
+        nextImg.decode().then(commit, commit);
+      } else if (nextImg.complete && nextImg.naturalWidth > 0) {
+        commit();
+      } else {
+        nextImg.onload = commit;
+        nextImg.onerror = commit;
+      }
+    }
 
-    const prevPageBtn = document.getElementById("prev-page");
-    const nextPageBtn = document.getElementById("next-page");
-    prevPageBtn.addEventListener("click", () => {
-      if (state.page > 1) {
-        state.page--;
-        renderTableSection(getBasePool(), { animateRows: true });
-        scrollToExplorerTop();
-        if (prevPageBtn.disabled) {
-          const well = document.getElementById("flight-explorer");
-          if (well) well.focus({ preventScroll: true });
-        }
+    function renderFolioPreview(ev, opts) {
+      const ui = ensureFolioScaffold();
+      const titleEl = el("sheet-bar-title");
+      const highlightReturn = Boolean(opts && opts.highlightReturn);
+      if (!ev) {
+        if (titleEl) titleEl.textContent = "航班明細與同日選項";
+        ui.empty.hidden = false;
+        ui.content.hidden = true;
+        return;
       }
-    });
-    nextPageBtn.addEventListener("click", () => {
-      if (state.page < _lastTotalPages) {
-        state.page++;
-        renderTableSection(getBasePool(), { animateRows: true });
-        scrollToExplorerTop();
-        if (nextPageBtn.disabled) {
-          const well = document.getElementById("flight-explorer");
-          if (well) well.focus({ preventScroll: true });
-        }
-      }
-    });
+      ui.empty.hidden = true;
+      ui.content.hidden = false;
 
-    /* Collapsible 6-Month Trend Chart */
-    function renderTrendChart() {
-      const basePool = getDatePool(getBasePool());
-      const pool = state.country ? basePool.filter((e) => e.o.dest_country === state.country) : basePool;
-      const cities = Array.from(new Set(pool.map((e) => e.o.dest_city_name)));
+      const o = ev.o;
+      if (titleEl) titleEl.textContent = `${o.dest_city_name} · ${o.origin}-${o.dest}`;
+      const ph = CITY_PHOTOS[o.dest_city_name] || null;
+      const imgUrl = ph ? safeUrl(ph.url) : HERO_FALLBACK_PHOTO;
+      updateFolioPhoto(ui, imgUrl, (ph && ph.alt) || o.dest_city_name);
+
+      ui.capEn.textContent = `${o.origin}-${o.dest} · ${COUNTRY_LABELS[o.dest_country] || o.dest_country}`;
+      ui.capCity.textContent = o.dest_city_name;
+
+      const slot = classifyDepSlot(o.depart_time);
+      const earlyLand = isEarlyLanding(o);
+      const retOpt = getSelectedReturn(o);
+      const retSlot = retOpt ? classifyReturnSlot(retOpt.depart_time) : { key: "", label: "" };
+      const retDelta = retOpt ? Number(retOpt.price_delta || 0) : 0;
+      const totalPrice = ev.price + retDelta;
+      const bagText = o.bag_fee_added === 0
+        ? "票價已含托運"
+        : (ev.bagAdded ? "+" + fmtDollar(o.bag_fee_added) : `不含托運（加購約 +${fmtDollar(o.bag_fee_added)}）`);
+
+      const gClass = classifyGoogleNote(o.google_note);
+      const gParsed = parseGoogleNote(o.google_note);
+      let noteHtml = "";
+      if (gClass) {
+        const cls = gClass.kind === "breakthrough" ? "is-breakthrough" : (gClass.kind === "low" ? "is-low" : (gClass.kind === "high" ? "is-high" : ""));
+        noteHtml = `<div class="folio-note ${cls}"><span class="folio-note-title">${esc(gClass.title)}</span><span class="folio-note-text">${esc(gParsed && gParsed.refRaw ? o.google_note : gClass.text)}</span></div>`;
+      } else if (o.is_historical_low_90d || o.single_day_drop_twd > 0) {
+        const parts = [];
+        if (o.is_historical_low_90d) parts.push("近 90 天同季節歷史新低");
+        if (o.single_day_drop_twd > 0) parts.push(`單日跳水省 ${fmtDollar(o.single_day_drop_twd)}`);
+        noteHtml = `<div class="folio-note is-low"><span class="folio-note-title">歷史低價強訊號</span><span class="folio-note-text">${esc(parts.join("，"))}</span></div>`;
+      }
+
+      const arrText = o.arrival_time && o.arrival_time !== "--:--" ? o.arrival_time : "";
+      const timeRight = earlyLand && arrText
+        ? ` <span class="slot-tag is-early-land">${esc(arrText)}抵達</span>`
+        : (arrText ? ` → ${esc(arrText)}` : "");
+      const depPart = o.depart_time && o.depart_time !== "--:--" ? `${slot.label ? `${esc(slot.label)} ` : ""}${esc(o.depart_time)}` : (slot.label || "--:--");
+      const durPart = o.duration_minutes > 0 ? ` (${fmtDuration(o.duration_minutes)})` : "";
+
+      ui.dep.innerHTML = `${esc(o.airline_name)}（${depPart}${esc(durPart)}）${timeRight}`;
+      if (retOpt) {
+        ui.retRow.hidden = false;
+        ui.ret.innerHTML = `${retOpt.airline_name && retOpt.airline_name !== o.airline_name ? `${esc(retOpt.airline_name)} ` : ""}${esc(retOpt.flight_no)} ${esc(retOpt.depart_time)} → ${esc(retOpt.arrival_time)}${retOpt.next_day ? "+1" : ""}${retSlot.label ? ` <span class="slot-tag ${retSlot.key === "red_eye" ? "is-redeye" : (retSlot.key === "late" ? "is-late-ret" : "")}">${esc(retSlot.label)}</span>` : ""}`;
+      } else {
+        ui.retRow.hidden = true;
+      }
+      ui.dates.textContent = `${shortDate(o.depart_date)} 至 ${shortDate(o.return_date)}（請 ${o.pto_days} 天）`;
+      ui.bare.textContent = fmtDollar(o.price);
+      ui.bag.textContent = bagText;
+      ui.totalLabel.textContent = state.includeBaggage ? "實付總價" : "目前顯示總價";
+      ui.totalNum.textContent = fmtDollar(totalPrice);
+      ui.totalDelta.innerHTML = retDelta !== 0 ? `<br><span class="ret-opt-delta">含回程差額 ${retDelta > 0 ? "+" : "-"}${fmtDollar(Math.abs(retDelta))}</span>` : "";
+      ui.noteSlot.innerHTML = noteHtml;
+      const links = getOfferLinks(o);
+      ui.ctaGf.href = safeUrl(links.booking_url);
+      ui.ctaSky.href = safeUrl(links.skyscanner_url);
+      ui.ctaTrip.href = safeUrl(links.tripcom_url);
+
+      if (highlightReturn) {
+        shimmerOnce(ui.retRow);
+        shimmerOnce(ui.totalNum);
+      }
+    }
+
+    function renderFolioReturns(ev, pool) {
+      const box = el("folio-returns");
+      if (!box) return;
+      if (!ev || !ev.o) {
+        _lastReturnsKey = "";
+        _lastSameDateAlts = [];
+        box.innerHTML = `<div class="ret-head"><h2 class="ret-title">同日期與回程參考</h2></div><p class="ret-sub">請在左側點選航班以檢視同日期的航空選擇。</p>`;
+        return;
+      }
+      const o = ev.o;
+      if (o.has_return_options) {
+        _lastSameDateAlts = [];
+        const activeRet = getSelectedReturn(o);
+        const nextKey = `${returnSelectionKey(o)}|${ev.price}`;
+        if (nextKey === _lastReturnsKey) {
+          box.querySelectorAll(".ret-option").forEach((btn) => {
+            btn.setAttribute("aria-pressed", String(Boolean(activeRet && activeRet.id === btn.dataset.retId)));
+          });
+          return;
+        }
+        _lastReturnsKey = nextKey;
+        box.innerHTML = `
+          <div class="ret-head">
+            <h2 class="ret-title">回程航班選項</h2>
+            <span class="ret-route-tag">${esc(o.dest)}→${esc(o.origin)} ${esc(shortDate(o.return_date))}</span>
+          </div>
+          <p class="ret-sub">點選切換回程時段，上方總價即時試算</p>
+          <div class="ret-list">
+            ${o.return_options.map((opt) => {
+              const slot = classifyReturnSlot(opt.depart_time);
+              const isSel = activeRet && activeRet.id === opt.id;
+              const delta = Number(opt.price_delta || 0);
+              const total = ev.price + delta;
+              const slotCls = slot.key === "red_eye" ? "is-redeye" : (slot.key === "late" ? "is-late-ret" : "");
+              const deltaText = delta === 0 ? "基準票價 +$0" : (delta > 0 ? `加價 +${fmtDollar(delta)}` : `折抵 -${fmtDollar(Math.abs(delta))}`);
+              const flightLabel = (opt.airline_name && opt.airline_name !== o.airline_name) ? `${opt.airline_name} ${opt.flight_no}` : opt.flight_no;
+              return `
+                <button class="ret-option" type="button" data-ret-id="${esc(opt.id)}" aria-pressed="${isSel}">
+                  <div class="ret-opt-main">
+                    <div class="ret-opt-time">${esc(opt.depart_time)} → ${esc(opt.arrival_time)}${opt.next_day ? " (+1)" : ""}</div>
+                    <div class="ret-opt-meta">
+                      <span>${esc(flightLabel)}</span>
+                      <span>${esc(fmtDuration(opt.duration_minutes))}</span>
+                      ${slot.label ? `<span class="slot-tag ${slotCls}">${esc(slot.label)}</span>` : ""}
+                    </div>
+                  </div>
+                  <div class="ret-opt-price">
+                    <span class="ret-opt-delta ${delta <= 0 ? "is-base" : ""}">${deltaText}</span>
+                    <span class="ret-opt-total">${fmtDollar(total)}</span>
+                  </div>
+                </button>
+              `;
+            }).join("")}
+          </div>
+        `;
+        return;
+      }
+
+      _lastReturnsKey = "";
+      const sdKey = o._tm.sdKey;
+      const sdBucket = (_cachedPoolMeta && _cachedPoolMeta.sameDateMap.get(sdKey)) || [];
+      const sameDateAlts = sdBucket
+        .filter((x) => x.o.row_key !== o.row_key)
+        .sort((a, b) => a.price - b.price)
+        .slice(0, 5);
+      _lastSameDateAlts = sameDateAlts;
+
+      box.innerHTML = `
+        <div class="ret-head">
+          <h2 class="ret-title">同日期其他航空比價</h2>
+          <span class="ret-route-tag">${esc(o.origin)}↔${esc(o.dest)} ${esc(shortDate(o.depart_date))}</span>
+        </div>
+        <p class="ret-sub">${sameDateAlts.length ? "同組去回日期亦有收錄以下航空，點選可切換檢視；實際回程時刻請於上方比價連結挑選。" : "實際回程時刻與加價選項請於上方 Google Flights、Skyscanner 或 Trip.com 連結挑選。"}</p>
+        ${sameDateAlts.length ? `
+          <div class="ret-list">
+            ${sameDateAlts.map((alt) => {
+              const ao = alt.o;
+              const slot = classifyDepSlot(ao.depart_time);
+              const diff = alt.price - ev.price;
+              const diffLabel = diff === 0 ? "同價" : (diff > 0 ? `+${fmtDollar(diff)}` : `-${fmtDollar(Math.abs(diff))}`);
+              const early = isEarlyLanding(ao);
+              return `
+                <button class="ret-option" type="button" data-alt-deal="${esc(ao.row_key)}" aria-pressed="false">
+                  <div class="ret-opt-main">
+                    <div class="ret-opt-time">${esc(ao.airline_name)} · 去程 ${esc(ao.depart_time)}${ao.arrival_time && ao.arrival_time !== "--:--" ? `→${esc(ao.arrival_time)}` : ""}</div>
+                    <div class="ret-opt-meta">
+                      <span>${ao.carrier_type === "fsc" ? "傳統航空" : "廉價航空"}</span>
+                      ${slot.label ? `<span class="slot-tag ${slot.key === "red_eye" ? "is-redeye" : ""}">${esc(slot.label)}</span>` : ""}
+                      ${early ? `<span class="slot-tag is-early-land">${esc(ao.arrival_time)}抵達</span>` : ""}
+                    </div>
+                  </div>
+                  <div class="ret-opt-price">
+                    <span class="ret-opt-delta ${diff <= 0 ? "is-base" : ""}">${diffLabel}</span>
+                    <span class="ret-opt-total">${fmtDollar(alt.price)}</span>
+                  </div>
+                </button>
+              `;
+            }).join("")}
+          </div>
+        ` : ""}
+      `;
+    }
+
+    function showChartTooltip(node) {
+      const svg = el("trend-svg");
+      const tooltip = el("chart-tooltip");
+      if (!svg || !tooltip || !node) return;
+      const pt = node.dataset.s === "lcc" ? _chartLccPts[Number(node.dataset.i)] : _chartFscPts[Number(node.dataset.i)];
+      if (!pt) return;
+      if (_activeChartMarker && _activeChartMarker !== node) _activeChartMarker.classList.remove("is-active");
+      _activeChartMarker = node;
+      node.classList.add("is-active");
+      const wasVisible = tooltip.classList.contains("visible");
+      const o = pt.ev.o;
+      tooltip.innerHTML = `<div>${esc(o.origin)} → ${esc(o.dest)} ${esc(o.airline_name)}</div><strong>${fmtDollar(pt.ev.price)}</strong><div>${esc(shortDate(o.depart_date))} - ${esc(shortDate(o.return_date))}</div>`;
+      const sr = svg.parentElement.getBoundingClientRect();
+      const er = node.getBoundingClientRect();
+      const tipW = tooltip.offsetWidth || 180;
+      const tipH = tooltip.offsetHeight || 64;
+      let left = er.left - sr.left + 14;
+      if (left + tipW + 8 > sr.width) left = er.left - sr.left - tipW - 14;
+      left = Math.max(8, Math.min(Math.max(8, sr.width - tipW - 8), left));
+      let top = er.top - sr.top - 10;
+      if (top + tipH + 8 > sr.height) top = er.top - sr.top - tipH - 12;
+      top = Math.max(8, Math.min(Math.max(8, sr.height - tipH - 8), top));
+      tooltip.classList.toggle("is-sliding", wasVisible);
+      tooltip.style.transform = `translate3d(${left.toFixed(0)}px, ${top.toFixed(0)}px, 0)`;
+      if (!wasVisible) tooltip.classList.add("visible");
+    }
+
+    function hideChartTooltip() {
+      if (_activeChartMarker) {
+        _activeChartMarker.classList.remove("is-active");
+        _activeChartMarker = null;
+      }
+      const tooltip = el("chart-tooltip");
+      if (tooltip) {
+        tooltip.classList.remove("visible");
+        tooltip.classList.remove("is-sliding");
+      }
+    }
+
+    function renderTrendChart(pool, dateKey) {
+      const basePool = getDatePool(pool || getBasePool());
+      const scoped = state.country ? basePool.filter((e) => e.o.dest_country === state.country) : basePool;
+      const citySet = new Set();
+      for (let i = 0; i < scoped.length; i++) {
+        const c = scoped[i].o.dest_city_name;
+        if (c) citySet.add(c);
+      }
+      const cities = Array.from(citySet);
       if (!cities.includes(state.chartCity) && cities.length) state.chartCity = cities[0];
 
-      const tabs = document.getElementById("chart-city-tabs");
-      tabs.innerHTML = cities.map((c) => `
-        <button class="w-chip" type="button" data-cc="${esc(c)}" aria-pressed="${state.chartCity === c}">${esc(c)}</button>
-      `).join("");
-      tabs.querySelectorAll(".w-chip").forEach((b) => {
-        b.addEventListener("click", () => { state.chartCity = b.dataset.cc; renderTrendChart(); });
-      });
+      const dKey = dateKey !== undefined ? dateKey : `${state.months.join(",")}|${state.dateFrom}|${state.dateTo}`;
+      const chartKey = `${_cachedPoolMeta ? _cachedPoolMeta.poolKey : ""}|${dKey}|${state.country}|${state.chartCity}`;
+      if (chartKey === _lastChartRenderKey) return;
+      _lastChartRenderKey = chartKey;
 
-      const svg = document.getElementById("trend-svg");
-      const summaryEl = document.getElementById("chart-summary-text");
-      const tooltip = document.getElementById("chart-tooltip");
-      tooltip.classList.remove("visible");
+      const tabsEl = el("chart-city-tabs");
+      if (tabsEl) {
+        tabsEl.innerHTML = cities.map((c) => `<button class="e-chip" type="button" data-city="${esc(c)}" aria-pressed="${state.chartCity === c}">${esc(c)}</button>`).join("");
+      }
 
-      const cityItems = pool.filter((e) => e.o.dest_city_name === state.chartCity);
+      const svg = el("trend-svg");
+      const summaryEl = el("chart-summary");
+      const tooltip = el("chart-tooltip");
+      if (!svg || !summaryEl || !tooltip) return;
+      hideChartTooltip();
+
+      const cityItems = scoped.filter((e) => e.o.dest_city_name === state.chartCity);
       if (!cityItems.length) {
+        _chartLccPts = [];
+        _chartFscPts = [];
         svg.innerHTML = "";
-        summaryEl.textContent = (state.month || state.dateFrom || state.dateTo) ? "此日期區間暫無走勢資料" : "";
+        summaryEl.textContent = (state.months.length || state.dateFrom || state.dateTo) ? "此日期區間暫無走勢資料" : "";
         return;
       }
 
-      // 單趟 O(N) 聚合每日最低價與連假標記，消除 O(D*N) 巢狀 filter/sort
       const byDate = new Map();
-      cityItems.forEach((ev) => {
+      for (let i = 0; i < cityItems.length; i++) {
+        const ev = cityItems[i];
         const d = ev.o.depart_date;
         let rec = byDate.get(d);
-        if (!rec) {
-          rec = { lcc: null, fsc: null, isHoliday: false };
-          byDate.set(d, rec);
-        }
+        if (!rec) { rec = { lcc: null, fsc: null, isHoliday: false }; byDate.set(d, rec); }
         if (ev.o.trip_category === "holiday") rec.isHoliday = true;
         if (ev.o.carrier_type === "lcc" && (!rec.lcc || ev.price < rec.lcc.price)) rec.lcc = ev;
         else if (ev.o.carrier_type === "fsc" && (!rec.fsc || ev.price < rec.fsc.price)) rec.fsc = ev;
-      });
+      }
 
       const dates = Array.from(byDate.keys()).sort();
-      const lccPts = [], fscPts = [], allP = [];
-      dates.forEach((d, idx) => {
-        const rec = byDate.get(d);
-        if (rec.lcc) { lccPts.push({ idx, ev: rec.lcc }); allP.push(rec.lcc.price); }
-        if (rec.fsc) { fscPts.push({ idx, ev: rec.fsc }); allP.push(rec.fsc.price); }
-      });
+      const lccPts = [], fscPts = [];
+      let rawMinP = Infinity, rawMaxP = -Infinity;
+      let minL = Infinity, minF = Infinity;
+      for (let idx = 0; idx < dates.length; idx++) {
+        const rec = byDate.get(dates[idx]);
+        if (rec.lcc) {
+          const p = rec.lcc.price;
+          lccPts.push({ idx, ev: rec.lcc });
+          if (p < rawMinP) rawMinP = p;
+          if (p > rawMaxP) rawMaxP = p;
+          if (p < minL) minL = p;
+        }
+        if (rec.fsc) {
+          const p = rec.fsc.price;
+          fscPts.push({ idx, ev: rec.fsc });
+          if (p < rawMinP) rawMinP = p;
+          if (p > rawMaxP) rawMaxP = p;
+          if (p < minF) minF = p;
+        }
+      }
+      _chartLccPts = lccPts;
+      _chartFscPts = fscPts;
 
-      const minP = Math.floor((Math.min(...allP) * 0.9) / 500) * 500;
-      const maxP = Math.ceil((Math.max(...allP) * 1.08) / 500) * 500;
+      if (!lccPts.length && !fscPts.length) {
+        svg.innerHTML = "";
+        summaryEl.textContent = "此條件暫無可繪製走勢資料";
+        return;
+      }
+
+      const minP = Math.floor((rawMinP * 0.9) / 500) * 500;
+      const maxP = Math.ceil((rawMaxP * 1.08) / 500) * 500;
       const rangeP = Math.max(1000, maxP - minP);
       const W = 980, H = 240, padL = 64, padR = 20, padT = 16, padB = 32;
       const plotW = W - padL - padR, plotH = H - padT - padB;
       const xOf = (idx) => dates.length === 1 ? padL + plotW / 2 : padL + (idx / (dates.length - 1)) * plotW;
       const yOf = (p) => padT + (1 - (p - minP) / rangeP) * plotH;
 
-      let html = `
-        <defs>
-          <clipPath id="trend-reveal-clip">
-            <rect id="trend-clip-rect" x="${padL}" y="${padT - 8}" width="${plotW}" height="${plotH + 16}" />
-          </clipPath>
-          <linearGradient id="lcc-area-grad" x1="0" y1="0" x2="0" y2="1">
-            <stop offset="0%" stop-color="var(--color-well-link)" stop-opacity="0.16" />
-            <stop offset="100%" stop-color="var(--color-well-link)" stop-opacity="0.0" />
-          </linearGradient>
-        </defs>
-      `;
-      dates.forEach((d, idx) => {
-        if (byDate.get(d).isHoliday) {
+      const parts = [];
+      for (let idx = 0; idx < dates.length; idx++) {
+        if (byDate.get(dates[idx]).isHoliday) {
           const cx = xOf(idx), bw = Math.max(16, plotW / Math.max(dates.length, 12));
-          html += `<rect class="chart-hol-band" x="${(cx - bw / 2).toFixed(1)}" y="${padT}" width="${bw.toFixed(1)}" height="${plotH}" fill="var(--color-well-hol)"/>`;
+          parts.push(`<rect x="${(cx - bw / 2).toFixed(1)}" y="${padT}" width="${bw.toFixed(1)}" height="${plotH}" fill="var(--color-celadon-soft)"/>`);
         }
-      });
+      }
       for (let i = 0; i <= 4; i++) {
         const val = Math.round(minP + (rangeP * i) / 4), y = yOf(val);
-        html += `<line x1="${padL}" y1="${y.toFixed(1)}" x2="${W - padR}" y2="${y.toFixed(1)}" stroke="var(--color-well-rule)" stroke-width="1"/>`;
-        html += `<text x="${padL - 8}" y="${(y + 4).toFixed(1)}" text-anchor="end" font-size="11" fill="var(--color-well-muted)">$${val.toLocaleString("zh-TW")}</text>`;
+        parts.push(`<line x1="${padL}" y1="${y.toFixed(1)}" x2="${W - padR}" y2="${y.toFixed(1)}" stroke="var(--trend-grid)" stroke-width="1"/>`);
+        parts.push(`<text x="${padL - 8}" y="${(y + 4).toFixed(1)}" text-anchor="end" font-size="11" fill="var(--trend-label)">$${_numFmt.format(val)}</text>`);
       }
       const step = Math.max(1, Math.ceil(dates.length / 9));
-      dates.forEach((d, idx) => {
+      for (let idx = 0; idx < dates.length; idx++) {
         if (idx % step === 0 || idx === dates.length - 1) {
-          html += `<text x="${xOf(idx).toFixed(1)}" y="${H - 8}" text-anchor="middle" font-size="11" fill="var(--color-well-muted)">${d.slice(5)}</text>`;
+          parts.push(`<text x="${xOf(idx).toFixed(1)}" y="${H - 8}" text-anchor="middle" font-size="11" fill="var(--trend-label)">${esc(dates[idx].slice(5))}</text>`);
         }
-      });
-      html += `<g clip-path="url(#trend-reveal-clip)">`;
+      }
       if (lccPts.length > 1) {
-        const lccPath = lccPts.map((p, i) => `${i === 0 ? "M" : "L"}${xOf(p.idx).toFixed(1)},${yOf(p.ev.price).toFixed(1)}`).join(" ");
-        const firstX = xOf(lccPts[0].idx).toFixed(1);
-        const lastX = xOf(lccPts[lccPts.length - 1].idx).toFixed(1);
-        const baseY = (padT + plotH).toFixed(1);
-        html += `<path d="${lccPath} L${lastX},${baseY} L${firstX},${baseY} Z" fill="url(#lcc-area-grad)"/>`;
-        html += `<path d="${lccPath}" fill="none" stroke="var(--color-well-link)" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/>`;
+        const dPath = lccPts.map((p, i) => `${i === 0 ? "M" : "L"}${xOf(p.idx).toFixed(1)},${yOf(p.ev.price).toFixed(1)}`).join(" ");
+        parts.push(`<path d="${dPath}" fill="none" stroke="var(--trend-lcc)" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/>`);
       }
       if (fscPts.length > 1) {
-        html += `<path d="${fscPts.map((p, i) => `${i === 0 ? "M" : "L"}${xOf(p.idx).toFixed(1)},${yOf(p.ev.price).toFixed(1)}`).join(" ")}" fill="none" stroke="var(--color-well-ink)" stroke-width="2" stroke-dasharray="6 4" stroke-linecap="round"/>`;
+        const fPath = fscPts.map((p, i) => `${i === 0 ? "M" : "L"}${xOf(p.idx).toFixed(1)},${yOf(p.ev.price).toFixed(1)}`).join(" ");
+        parts.push(`<path d="${fPath}" fill="none" stroke="var(--trend-fsc)" stroke-width="2.2" stroke-dasharray="6 4" stroke-linecap="round"/>`);
       }
-      html += `</g>`;
       const modeZh = state.includeBaggage ? "實付價" : "不含行李價";
-      lccPts.forEach((p, i) => {
-        const o = p.ev.o;
+      for (let i = 0; i < lccPts.length; i++) {
+        const p = lccPts[i], o = p.ev.o;
         const aria = `${o.dest_city_name} ${shortDate(o.depart_date)} 至 ${shortDate(o.return_date)}，廉航 ${o.airline_name}，${modeZh} ${fmtDollar(p.ev.price)}`;
-        html += `<circle class="pt-marker" role="img" tabindex="0" aria-label="${esc(aria)}" data-s="lcc" data-i="${i}" cx="${xOf(p.idx).toFixed(1)}" cy="${yOf(p.ev.price).toFixed(1)}" r="4.5" fill="var(--color-well-link)" stroke="var(--color-well-card)" stroke-width="1.5" style="cursor:pointer;"/>`;
-      });
-      fscPts.forEach((p, i) => {
-        const o = p.ev.o;
+        parts.push(`<circle class="pt-marker" role="img" tabindex="0" aria-label="${esc(aria)}" data-s="lcc" data-i="${i}" cx="${xOf(p.idx).toFixed(1)}" cy="${yOf(p.ev.price).toFixed(1)}" r="4.5" fill="var(--trend-lcc)" stroke="var(--trend-dot-bg)" stroke-width="1.5" style="cursor:pointer;"/>`);
+      }
+      for (let i = 0; i < fscPts.length; i++) {
+        const p = fscPts[i], o = p.ev.o;
         const cx = xOf(p.idx), cy = yOf(p.ev.price);
         const aria = `${o.dest_city_name} ${shortDate(o.depart_date)} 至 ${shortDate(o.return_date)}，傳航 ${o.airline_name}，${modeZh} ${fmtDollar(p.ev.price)}`;
-        html += `<rect class="pt-marker" role="img" tabindex="0" aria-label="${esc(aria)}" data-s="fsc" data-i="${i}" x="${(cx - 4).toFixed(1)}" y="${(cy - 4).toFixed(1)}" width="8" height="8" rx="1.5" fill="var(--color-well-ink)" stroke="var(--color-well-card)" stroke-width="1.5" style="cursor:pointer;"/>`;
-      });
-      svg.innerHTML = html;
-
-      const minL = lccPts.length ? Math.min(...lccPts.map((p) => p.ev.price)) : null;
-      const minF = fscPts.length ? Math.min(...fscPts.map((p) => p.ev.price)) : null;
-      summaryEl.textContent = `藍實線廉航最低 ${fmtDollar(minL)}，深虛線傳航最低 ${fmtDollar(minF)}`;
-
-      Motion.animateTrendChart(svg, plotW);
-
-      function showTip(el) {
-        const pt = el.dataset.s === "lcc" ? lccPts[Number(el.dataset.i)] : fscPts[Number(el.dataset.i)];
-        if (!pt) return;
-        const ev = pt.ev, o = ev.o;
-        const wasVisible = tooltip.classList.contains("visible");
-        tooltip.innerHTML = `
-          <div>${esc(o.origin)} → ${esc(o.dest)} ${esc(o.airline_name)}</div>
-          <div class="chart-tip-price">${fmtDollar(ev.price)}</div>
-          <div>${shortDate(o.depart_date)} – ${shortDate(o.return_date)}</div>
-        `;
-        const sr = svg.parentElement.getBoundingClientRect(), er = el.getBoundingClientRect();
-        let left = er.left - sr.left + 14;
-        if (left + 205 > sr.width) left = Math.max(8, er.left - sr.left - 212);
-        const top = Math.max(8, er.top - sr.top - 10);
-        Motion.moveChartTooltip(tooltip, left, top, wasVisible);
+        parts.push(`<rect class="pt-marker" role="img" tabindex="0" aria-label="${esc(aria)}" data-s="fsc" data-i="${i}" x="${(cx - 4).toFixed(1)}" y="${(cy - 4).toFixed(1)}" width="8" height="8" rx="1.5" fill="var(--trend-fsc)" stroke="var(--trend-dot-bg)" stroke-width="1.5" style="cursor:pointer;"/>`);
       }
-      svg.querySelectorAll(".pt-marker").forEach((el) => {
-        el.addEventListener("mouseenter", () => {
-          Motion.hoverChartMarker(el, true);
-          showTip(el);
-        });
-        el.addEventListener("focus", () => {
-          Motion.hoverChartMarker(el, true);
-          showTip(el);
-        });
-        el.addEventListener("mouseleave", () => {
-          Motion.hoverChartMarker(el, false);
-          Motion.hideChartTooltip(tooltip);
-        });
-        el.addEventListener("blur", () => {
-          Motion.hoverChartMarker(el, false);
-          Motion.hideChartTooltip(tooltip);
-        });
-      });
+      svg.innerHTML = parts.join("");
+
+      summaryEl.innerHTML = `
+        <span class="chart-legend">
+          <span>${esc(state.chartCity)}最低：</span>
+          <span class="legend-item"><i class="legend-dot is-lcc" aria-hidden="true"></i>廉航 ${Number.isFinite(minL) ? fmtDollar(minL) : "無"}</span>
+          <span class="legend-item"><i class="legend-dot is-fsc" aria-hidden="true"></i>傳航 ${Number.isFinite(minF) ? fmtDollar(minF) : "無"}</span>
+        </span>
+      `;
+    }
+
+    function renderEmptyState(pool, contextCount) {
+      const emptyEl = el("empty-state");
+      if (!emptyEl) return;
+      let msg = "";
+      const actions = [];
+      const hasExtraFilters = Boolean(
+        state.months.length || state.dateFrom || state.dateTo ||
+        state.country || state.city || state.holidayOpen || state.lowPtoOnly || state.longTripOnly ||
+        state.search || state.airline || state.carrier || state.origin || state.tierFilter
+      );
+      if (OFFERS.length === 0) {
+        msg = "本期掃描尚未收集到直飛航班資料，請稍後再查看最新報表。";
+      } else if (pool.length === 0 && state.excludeRedEye) {
+        msg = `目前開啟「排除紅眼航班」，已過濾全部 ${_numFmt.format(OFFERS.length)} 筆班次。`;
+        actions.push({ action: "show-redeye", label: `顯示含紅眼班機（${_numFmt.format(OFFERS.length)} 筆）`, primary: true });
+      } else if (state.starredOnly) {
+        let starredInPool = 0;
+        for (let i = 0; i < pool.length; i++) {
+          if (starredSet.has(pool[i].o.deal_key)) starredInPool++;
+        }
+        if (starredInPool === 0) {
+          msg = "目前尚未收藏符合條件的航班，點選任一航班左側的星號即可加入收藏比價。";
+          actions.push({ action: "clear-starred", label: "返回航班清單", primary: true });
+        } else {
+          msg = `目前已收藏 ${_numFmt.format(starredInPool)} 筆航班，但與目前其他篩選條件沒有交集。`;
+          actions.push({ action: "starred-all", label: `顯示全部收藏（${_numFmt.format(starredInPool)} 筆）`, primary: true });
+          actions.push({ action: "clear-starred", label: "取消僅看收藏", primary: false });
+        }
+      } else if (state.viewMode === "deals" && contextCount > 0) {
+        msg = `目前條件沒有達標特價，但仍有 ${_numFmt.format(contextCount)} 筆一般報價可供參考。`;
+        actions.push({ action: "view-all", label: `查看 ${_numFmt.format(contextCount)} 筆一般報價`, primary: true });
+        if (hasExtraFilters) actions.push({ action: "reset-all", label: "重設全部篩選", primary: false });
+      } else if (state.viewMode === "inv" && contextCount > 0) {
+        msg = `目前條件沒有「傳航比廉航便宜」的班次（同條件仍有 ${_numFmt.format(contextCount)} 筆航班）。`;
+        actions.push({ action: "view-all", label: `查看全部 ${_numFmt.format(contextCount)} 筆航班`, primary: true });
+        if (hasExtraFilters) actions.push({ action: "reset-all", label: "重設全部篩選", primary: false });
+      } else {
+        const labels = getActiveFilterItems().filter((it) => it.key !== "groupDates").map((it) => it.label);
+        msg = labels.length ? `目前篩選條件（${labels.join("、")}）沒有符合的直飛航班。` : "目前條件沒有符合的直飛航班。";
+        if (hasExtraFilters) actions.push({ action: "reset-all", label: "重設全部篩選", primary: true });
+        else if (pool.length > 0) actions.push({ action: "reset-view-all", label: `查看全部 ${_numFmt.format(pool.length)} 筆航班`, primary: true });
+      }
+
+      emptyEl.innerHTML = `<p>${esc(msg)}</p>${actions.length ? `<div class="empty-actions">${actions.map((a) => `<button type="button" class="${a.primary ? "btn-primary" : "e-chip"}" data-empty-action="${esc(a.action)}">${esc(a.label)}</button>`).join("")}</div>` : ""}`;
+    }
+
+    function renderRowHtml(ev, isChild, groupKey, extraCount) {
+      const o = ev.o;
+      const slot = classifyDepSlot(o.depart_time);
+      const earlyLand = isEarlyLanding(o);
+      const isStarred = starredSet.has(o.deal_key);
+      const expanded = expandedGroups.has(groupKey);
+      const isGroupExpanded = !isChild && extraCount > 0 && expanded;
+      const tierLabel = ev.tier === "S" ? "必搶 S" : (ev.tier === "A" ? "超值 A" : (ev.tier === "B" ? "達標 B" : "參考"));
+      const sealCls = ev.tier === "S" ? "seal-s" : (ev.tier === "A" ? "seal-a" : "seal-b");
+      const tierRowCls = ev.tier === "S" ? "is-tier-s" : "";
+      const holShort = o.hol_short;
+      const gInfo = parseGoogleNote(o.google_note);
+      const gPill = gInfo ? `<span class="slot-tag ${gInfo.isHigh ? "is-redeye" : ""}">${esc(gInfo.badge)}</span>` : "";
+      return `
+        <article class="index-row ${tierRowCls} ${isChild ? "is-child" : ""} ${isGroupExpanded ? "is-group-expanded" : ""} ${focusedDealKey === o.row_key ? "is-focused" : ""}" data-deal="${esc(o.row_key)}"${!isChild && extraCount > 0 ? ` data-group-lead="${esc(groupKey)}"` : ""} tabindex="0">
+          <div class="row-star">
+            <button class="star-btn" type="button" data-star="${esc(o.deal_key)}" aria-pressed="${isStarred}" aria-label="收藏 ${esc(o.dest_city_name)} ${esc(o.airline_name)}">${starIcon()}</button>
+          </div>
+          <div class="row-route">
+            <div class="row-title">
+              ${isChild ? '<span class="child-branch" aria-hidden="true">↳</span>' : ""}<span>${esc(o.dest_city_name)}</span>
+              <span class="${sealCls}">${tierLabel}</span>
+              ${ev.isInv ? `<span class="seal-inv">傳航比廉航便宜</span>` : ""}
+              ${gPill}
+            </div>
+            <div class="row-sub">
+              <span>${esc(o.origin)}-${esc(o.dest)}</span>
+              <span>${esc(o.airline_name)}</span>
+              ${slot.label ? `<span class="slot-tag ${slot.key === "red_eye" ? "is-redeye" : ""}">${esc(slot.label)}${o.depart_time && o.depart_time !== "--:--" ? ` ${esc(o.depart_time)}` : ""}</span>` : ""}
+              ${earlyLand ? `<span class="slot-tag is-early-land">${esc(o.arrival_time)}抵達</span>` : ""}
+            </div>
+          </div>
+          <div class="row-date">
+            <div class="row-title">
+              <span>${esc(shortDate(o.depart_date))} 出發（${Number(o.total_days)}天）</span>
+              ${!isChild && extraCount > 0 ? `<button class="expand-btn" type="button" data-group="${esc(groupKey)}" aria-expanded="${expanded}"><span data-expand-label>${expanded ? "收合日期" : `還有 ${extraCount} 個日期`}</span>${chevronIcon()}</button>` : ""}
+            </div>
+            <div class="row-sub">
+              <span>請假 ${Number(o.pto_days)} 天</span>
+              ${holShort && holShort !== "週末" && holShort !== "平日" ? `<span>${esc(holShort)}</span>` : ""}
+              ${o.dest_holidays.length ? `<span>${esc(o.dest_holidays[0])}</span>` : ""}
+              <span class="mobile-cue" aria-hidden="true">明細與選項 ›</span>
+            </div>
+          </div>
+          <div class="row-price">
+            <div class="row-price-num">${fmtDollar(ev.price)}</div>
+            <div class="row-price-sub">${esc(formatPriceSub(ev))}</div>
+          </div>
+        </article>
+      `;
+    }
+
+    function buildGroupTrayHtml(item, limit) {
+      const slice = limit ? item.children.slice(0, limit) : item.children;
+      const childHtml = slice.map((ch) => renderRowHtml(ch, true, item.groupKey, 0)).join("");
+      const collapseFoot = `<button class="group-collapse-foot" type="button" data-group-collapse="${esc(item.groupKey)}">收合 ${esc(item.lead.o.dest_city_name)} 其他 ${item.children.length} 個日期 ▴</button>`;
+      return `<div class="drawer-inner"><div class="group-children-tray">${childHtml}${collapseFoot}</div></div>`;
+    }
+
+    function scheduleRemainingGroupRows(wrapEl, item, token, delayMs, startOffset = GROUP_INITIAL_CHUNK) {
+      let offset = startOffset;
+      if (offset >= item.children.length) return;
+      const appendNext = () => {
+        if (_groupHydrateSeq.get(item.groupKey) !== token || !wrapEl.isConnected || !expandedGroups.has(item.groupKey)) return;
+        const tray = wrapEl.querySelector(".group-children-tray");
+        if (!tray) return;
+        const foot = tray.querySelector(".group-collapse-foot");
+        const end = Math.min(offset + GROUP_APPEND_CHUNK, item.children.length);
+        let chunkHtml = "";
+        for (let i = offset; i < end; i++) chunkHtml += renderRowHtml(item.children[i], true, item.groupKey, 0);
+        const tpl = document.createElement("template");
+        tpl.innerHTML = chunkHtml;
+        tray.insertBefore(tpl.content, foot || null);
+        offset = end;
+        wrapEl.dataset.hydratedCount = String(offset);
+        if (offset < item.children.length) requestAnimationFrame(appendNext);
+      };
+      if (delayMs > 0) {
+        setTimeout(() => {
+          if (_groupHydrateSeq.get(item.groupKey) === token && wrapEl.isConnected && expandedGroups.has(item.groupKey)) {
+            requestAnimationFrame(appendNext);
+          }
+        }, delayMs);
+      } else {
+        requestAnimationFrame(appendNext);
+      }
     }
 
     function renderAll(opts = {}) {
-      const { animateHero = false, animateRows = false } = opts;
+      ++_monthClickSeq;
+      const { animateRows = true, focusRestore = null } = opts;
+      const availOrigins = getAvailableOrigins();
+      if (state.origin && !availOrigins.has(state.origin)) state.origin = "";
       const pool = getBasePool();
-      const validMonthsInPool = new Set(pool.map((ev) => ev.o.depart_date.slice(0, 7)).filter((ym) => VALID_MONTHS.has(ym)));
-      if (state.month && !validMonthsInPool.has(state.month)) {
-        state.month = "";
+      const meta = _cachedPoolMeta;
+
+      if (state.months.length) {
+        const keptMonths = state.months.filter((ym) => meta.validMonths.has(ym));
+        if (keptMonths.length !== state.months.length) setSelectedMonths(keptMonths);
       }
-      // 切換含行李／排除紅眼後校正已失效的國家與城市選取，避免幽靈篩選造成全空或全卡壓暗
-      const validCountries = new Set(pool.map((ev) => ev.o.dest_country).filter(Boolean));
-      if (state.country && (validCountries.size <= 1 || !validCountries.has(state.country))) {
-        state.country = "";
+      if (state.country && (meta.validCountries.size <= 1 || !meta.validCountries.has(state.country))) state.country = "";
+      if (state.city) {
+        const allowedCities = state.country ? meta.citiesByCountry.get(state.country) : meta.citySet;
+        if (!allowedCities || !allowedCities.has(state.city)) state.city = "";
       }
-      if (state.city && !pool.some((ev) => ev.o.dest_city_name === state.city && (!state.country || ev.o.dest_country === state.country))) {
-        state.city = "";
-      }
-      syncGlobalModeUi();
+
+      const dateKey = `${state.months.join(",")}|${state.dateFrom}|${state.dateTo}`;
+      syncGlobalControlsUi();
       updateStarCount();
-      renderHeroSteals(pool, animateHero);
-      renderCountryTabs(pool);
-      renderMonthChips(pool);
-      syncDateInputsUi();
-      renderCityStrip(pool);
-      renderTableSection(pool, { animateRows });
-      if (btnToggleChart.getAttribute("aria-expanded") === "true") renderTrendChart();
+      renderCountries(meta);
+      renderAccordion(pool, dateKey);
+      renderMonthChips(meta);
+      if (chartOpen) renderTrendChart(pool, dateKey);
+
+      const kw = state.search.trim().toLowerCase();
+      const isGrouped = state.groupDates && !state.starredOnly;
+      const filterGroupKey = `${meta.poolKey}|${dateKey}|${state.country}|${state.city}|${state.holidayOpen ? 1 : 0}|${state.holidayKeyword}|${state.lowPtoOnly ? 1 : 0}|${state.longTripOnly ? 1 : 0}|${state.starredOnly ? `1:${_starVersion}` : "0"}|${state.airline}|${state.carrier}|${state.tierFilter}|${kw}|${state.viewMode}|${isGrouped ? 1 : 0}`;
+      const sortSig = `${state.sortKey}:${state.sortDir}`;
+
+      const hasReturnOptions = (ev) => Boolean(ev && ev.o && ev.o.has_return_options);
+      const retTieCompare = (a, b) => (Number(hasReturnOptions(b)) - Number(hasReturnOptions(a))) || cmpIso(a.o.depart_date, b.o.depart_date);
+      const dir = state.sortDir === "asc" ? 1 : -1;
+      const compareEv = (a, b) => {
+        if (state.sortKey === "depart_date") return (cmpIso(a.o.depart_date, b.o.depart_date) * dir) || retTieCompare(a, b);
+        if (state.sortKey === "pto_days") return (((a.o.pto_days - b.o.pto_days) || (a.price - b.price)) * dir) || retTieCompare(a, b);
+        return (((a.price - b.price) || (a.o.pto_days - b.o.pto_days)) * dir) || retTieCompare(a, b);
+      };
+
+      let units = _cachedUnits;
+      let filteredCount = _cachedFilteredCount;
+      let sCnt = _cachedSCnt;
+      let invCount = _cachedInvCount;
+      let contextCount = _cachedContextCount;
+
+      if (_cachedFilterGroupKey !== filterGroupKey) {
+        invCount = 0;
+        sCnt = 0;
+        contextCount = 0;
+        const filtered = [];
+        for (let i = 0; i < pool.length; i++) {
+          const ev = pool[i];
+          if (!matchesContextFilters(ev, kw)) continue;
+          contextCount++;
+          if (ev.isInv) invCount++;
+          const keep = state.viewMode === "inv" ? ev.isInv : (state.viewMode === "deals" ? ev.isValueDeal : true);
+          if (keep) {
+            filtered.push(ev);
+            if (ev.tier === "S") sCnt++;
+          }
+        }
+        filteredCount = filtered.length;
+        units = [];
+        if (isGrouped) {
+          const map = new Map();
+          for (let i = 0; i < filtered.length; i++) {
+            const ev = filtered[i];
+            const gKey = `${ev.o.origin}|${ev.o.dest}|${ev.o.airline_name}`;
+            let arr = map.get(gKey);
+            if (!arr) { arr = []; map.set(gKey, arr); }
+            arr.push(ev);
+          }
+          map.forEach((items, gKey) => {
+            if (items.length > 1) {
+              items.sort((a, b) => (a.price - b.price) || (a.o.pto_days - b.o.pto_days) || retTieCompare(a, b));
+            }
+            units.push({ groupKey: gKey, lead: items[0], children: items.length > 1 ? items.slice(1) : [] });
+          });
+          units.sort((u1, u2) => compareEv(u1.lead, u2.lead));
+        } else {
+          filtered.sort(compareEv);
+          units = filtered.map((ev) => ({ groupKey: ev.o.row_key, lead: ev, children: [] }));
+        }
+        _cachedFilterGroupKey = filterGroupKey;
+        _cachedSortSig = sortSig;
+        _cachedUnits = units;
+        _cachedFilteredCount = filteredCount;
+        _cachedSCnt = sCnt;
+        _cachedInvCount = invCount;
+        _cachedContextCount = contextCount;
+      } else if (_cachedSortSig !== sortSig) {
+        units.sort((u1, u2) => compareEv(u1.lead, u2.lead));
+        _cachedSortSig = sortSig;
+      }
+
+      setText(el("inv-count"), String(invCount));
+
+      const totalUnits = units.length;
+      const totalPages = Math.max(1, Math.ceil(totalUnits / PAGE_SIZE));
+      _lastTotalPages = totalPages;
+      state.page = Math.min(state.page, totalPages);
+      const start = (state.page - 1) * PAGE_SIZE;
+      const pageItems = units.slice(start, start + PAGE_SIZE);
+
+      renderActiveFilters();
+      scheduleHashSync();
+
+      setText(
+        el("result-status"),
+        isGrouped
+          ? `顯示 ${_numFmt.format(totalUnits)} 組航線（共 ${_numFmt.format(filteredCount)} 筆航班，必搶 ${sCnt} 筆）`
+          : `顯示 ${_numFmt.format(filteredCount)} 筆航班（必搶 ${sCnt} 筆）`
+      );
+
+      const listEl = el("index-list");
+      const emptyEl = el("empty-state");
+      const displayedByKey = new Map();
+      const groupItemByKey = new Map();
+      _displayedByKey = displayedByKey;
+      _groupItemByKey = groupItemByKey;
+      _lastRenderPool = pool;
+      _groupHydrateSeq.clear();
+
+      if (!pageItems.length) {
+        listEl.innerHTML = "";
+        emptyEl.classList.remove("hidden");
+        renderEmptyState(pool, contextCount);
+        activeOfferEv = null;
+        _activeSetGroupExpanded = null;
+        renderFolioPreview(null);
+        renderFolioReturns(null, pool);
+      } else {
+        emptyEl.classList.add("hidden");
+        if (emptyEl.firstChild) emptyEl.innerHTML = "";
+
+        /* 先決定 focusedDealKey，renderRowHtml 一次輸出正確 is-focused，省去二次 querySelectorAll */
+        const deferredExpandedItems = [];
+        pageItems.forEach((item) => {
+          displayedByKey.set(item.lead.o.row_key, item.lead);
+          if (item.children.length > 0) {
+            groupItemByKey.set(item.groupKey, item);
+            item.children.forEach((ch) => { displayedByKey.set(ch.o.row_key, ch); });
+          }
+        });
+        const activeEv = displayedByKey.get(focusedDealKey) || pageItems[0].lead;
+        focusedDealKey = activeEv.o.row_key;
+        activeOfferEv = activeEv;
+
+        /* 折疊群組延遲渲染子列：未展開僅輸出含 inert 的空殼；大群組先渲染首屏子列再分批補齊 */
+        listEl.innerHTML = pageItems.map((item) => {
+          let html = renderRowHtml(item.lead, false, item.groupKey, item.children.length);
+          if (item.children.length > 0) {
+            const isExp = expandedGroups.has(item.groupKey);
+            if (isExp) {
+              const initLimit = item.children.length > GROUP_INITIAL_CHUNK ? GROUP_INITIAL_CHUNK : 0;
+              const hydratedCnt = initLimit || item.children.length;
+              if (initLimit) deferredExpandedItems.push(item);
+              html += `<div class="group-children drawer-collapse is-open" data-group-wrap="${esc(item.groupKey)}" data-child-count="${item.children.length}" data-hydrated="1" data-hydrated-count="${hydratedCnt}">${buildGroupTrayHtml(item, initLimit)}</div>`;
+            } else {
+              html += `<div class="group-children drawer-collapse" inert data-group-wrap="${esc(item.groupKey)}" data-child-count="${item.children.length}" data-hydrated-count="0"><div class="drawer-inner"></div></div>`;
+            }
+          }
+          return html;
+        }).join("");
+
+        if (deferredExpandedItems.length) {
+          deferredExpandedItems.forEach((item) => {
+            const wrapEl = listEl.querySelector(`.group-children[data-group-wrap="${CSS.escape(item.groupKey)}"]`);
+            if (!wrapEl) return;
+            const tok = ++_hydrateTokenSeq;
+            _groupHydrateSeq.set(item.groupKey, tok);
+            scheduleRemainingGroupRows(wrapEl, item, tok, 0, GROUP_INITIAL_CHUNK);
+          });
+        }
+
+        if (animateRows && !prefersReducedMotion() && typeof listEl.animate === "function") {
+          try {
+            listEl.getAnimations().forEach((a) => a.cancel());
+            listEl.animate([{ opacity: 0.78 }, { opacity: 1 }], { duration: 130, easing: "ease-out" });
+          } catch (_) {}
+        }
+
+        renderFolioPreview(activeEv);
+        renderFolioReturns(activeEv, pool);
+
+        const setGroupExpanded = (gk, willOpen, fromFooter, triggerEl) => {
+          if (willOpen) expandedGroups.add(gk); else expandedGroups.delete(gk);
+          const tok = ++_hydrateTokenSeq;
+          _groupHydrateSeq.set(gk, tok);
+
+          let leadRow = null;
+          let wrapEl = null;
+          let expandBtn = null;
+          if (triggerEl) {
+            if (fromFooter) {
+              wrapEl = triggerEl.closest(".group-children");
+              leadRow = wrapEl && wrapEl.previousElementSibling && wrapEl.previousElementSibling.dataset.groupLead === gk ? wrapEl.previousElementSibling : null;
+            } else {
+              leadRow = triggerEl.closest(".index-row");
+              wrapEl = leadRow && leadRow.nextElementSibling && leadRow.nextElementSibling.dataset.groupWrap === gk ? leadRow.nextElementSibling : null;
+              expandBtn = triggerEl;
+            }
+          }
+          if (!wrapEl) wrapEl = listEl.querySelector(`.group-children[data-group-wrap="${CSS.escape(gk)}"]`);
+          if (!leadRow && wrapEl && wrapEl.previousElementSibling && wrapEl.previousElementSibling.dataset.groupLead === gk) leadRow = wrapEl.previousElementSibling;
+          if (!leadRow) leadRow = listEl.querySelector(`[data-group-lead="${CSS.escape(gk)}"]`);
+          if (!expandBtn && leadRow) expandBtn = leadRow.querySelector(".expand-btn");
+
+          const needScrollLead = !willOpen && fromFooter && leadRow && leadRow.getBoundingClientRect().top < 16;
+          let justHydrated = false;
+          if (willOpen && wrapEl) {
+            const item = groupItemByKey.get(gk);
+            const hydratedCnt = Number(wrapEl.dataset.hydratedCount || 0);
+            if (item && hydratedCnt === 0) {
+              const initLimit = item.children.length > GROUP_INITIAL_CHUNK ? GROUP_INITIAL_CHUNK : 0;
+              wrapEl.innerHTML = buildGroupTrayHtml(item, initLimit);
+              wrapEl.dataset.hydrated = "1";
+              wrapEl.dataset.hydratedCount = String(initLimit || item.children.length);
+              justHydrated = true;
+              if (initLimit) {
+                scheduleRemainingGroupRows(wrapEl, item, tok, prefersReducedMotion() ? 0 : 290, initLimit);
+              }
+            } else if (item && hydratedCnt < item.children.length) {
+              scheduleRemainingGroupRows(wrapEl, item, tok, prefersReducedMotion() ? 0 : 290, hydratedCnt);
+            }
+          }
+          if (!willOpen && fromFooter && wrapEl && wrapEl.contains(document.activeElement) && expandBtn) {
+            expandBtn.focus({ preventScroll: true });
+          }
+          if (leadRow) leadRow.classList.toggle("is-group-expanded", willOpen);
+          if (expandBtn) {
+            expandBtn.setAttribute("aria-expanded", String(willOpen));
+            const count = wrapEl ? Number(wrapEl.dataset.childCount || 0) : 0;
+            const lbl = expandBtn.querySelector("[data-expand-label]");
+            if (lbl) lbl.textContent = willOpen ? "收合日期" : `還有 ${count} 個日期`;
+          }
+          if (wrapEl) {
+            if (willOpen && justHydrated && !prefersReducedMotion()) {
+              requestAnimationFrame(() => {
+                if (_groupHydrateSeq.get(gk) === tok && expandedGroups.has(gk) && wrapEl.isConnected) {
+                  setDrawerState(wrapEl, true);
+                }
+              });
+            } else {
+              setDrawerState(wrapEl, willOpen);
+            }
+          }
+          renderActiveFilters();
+          if (needScrollLead) {
+            leadRow.scrollIntoView({ behavior: prefersReducedMotion() ? "auto" : "smooth", block: "nearest" });
+          }
+        };
+        _activeSetGroupExpanded = setGroupExpanded;
+      }
+
+      el("pager").classList.toggle("hidden", !pageItems.length);
+      setText(el("pager-info"), pageItems.length ? `第 ${state.page} / ${totalPages} 頁 (${totalUnits} ${isGrouped ? "組" : "筆"})` : "");
+      el("prev-page").disabled = state.page <= 1;
+      el("next-page").disabled = state.page >= totalPages;
+
+      if (focusRestore && focusRestore.type === "star") {
+        const stars = Array.from(listEl.querySelectorAll(".star-btn"));
+        const target = stars.find((b) => b.dataset.star === focusRestore.key)
+          || (stars.length ? stars[Math.min(Math.max(0, focusRestore.index), stars.length - 1)] : null)
+          || (emptyEl && !emptyEl.classList.contains("hidden") ? emptyEl.querySelector("button") : null)
+          || el("btn-starred-only");
+        if (target && typeof target.focus === "function") target.focus({ preventScroll: true });
+      }
     }
 
-    /* Keyboard shortcuts: Esc closes tooltip / topmost open drawer; "/" jumps to search */
-    document.addEventListener("keydown", (e) => {
-      if (e.isComposing || e.keyCode === 229) return;
-      if (e.key === "Escape") {
-        const chartTip = document.getElementById("chart-tooltip");
-        if (chartTip && chartTip.classList.contains("visible")) {
-          Motion.hideChartTooltip(chartTip);
+    function bindEvents() {
+      const listEl = el("index-list");
+      if (listEl) {
+        const focusListRow = (row) => {
+          const dk = row.dataset.deal;
+          if (!dk) return;
+          if (focusedDealKey !== dk) {
+            const prevRow = listEl.querySelector(".index-row.is-focused");
+            if (prevRow) prevRow.classList.remove("is-focused");
+            focusedDealKey = dk;
+            row.classList.add("is-focused");
+            const found = _displayedByKey.get(dk);
+            if (found) {
+              activeOfferEv = found;
+              renderFolioPreview(found);
+              renderFolioReturns(found, _lastRenderPool);
+            }
+          }
+          if (mobileMq.matches) openMobileSheet(row);
+        };
+        listEl.addEventListener("click", (e) => {
+          const starBtn = e.target.closest(".star-btn");
+          if (starBtn) {
+            toggleStar(starBtn.dataset.star, starBtn);
+            return;
+          }
+          const expandBtn = e.target.closest(".expand-btn");
+          if (expandBtn && _activeSetGroupExpanded) {
+            const gk = expandBtn.dataset.group;
+            _activeSetGroupExpanded(gk, !expandedGroups.has(gk), false, expandBtn);
+            return;
+          }
+          const footBtn = e.target.closest(".group-collapse-foot");
+          if (footBtn && _activeSetGroupExpanded) {
+            _activeSetGroupExpanded(footBtn.dataset.groupCollapse, false, true, footBtn);
+            return;
+          }
+          if (e.target.closest("a, button")) return;
+          const row = e.target.closest(".index-row");
+          if (row) focusListRow(row);
+        });
+        listEl.addEventListener("keydown", (e) => {
+          if (e.key !== "Enter" && e.key !== " ") return;
+          if (!e.target.classList || !e.target.classList.contains("index-row")) return;
+          e.preventDefault();
+          focusListRow(e.target);
+        });
+      }
+
+      const activeBarInner = el("active-filters-inner");
+      if (activeBarInner) {
+        activeBarInner.addEventListener("click", (e) => {
+          const btn = e.target.closest("button[data-clear]");
+          if (btn) handleClearFilterClick(btn, btn.dataset.clear || "");
+        });
+      }
+
+      const returnsBox = el("folio-returns");
+      if (returnsBox) {
+        returnsBox.addEventListener("click", (e) => {
+          const retBtn = e.target.closest("[data-ret-id]");
+          if (retBtn && activeOfferEv && activeOfferEv.o) {
+            const retId = retBtn.dataset.retId || "";
+            selectedReturnByDeal.set(returnSelectionKey(activeOfferEv.o), retId);
+            renderFolioPreview(activeOfferEv, { highlightReturn: true });
+            renderFolioReturns(activeOfferEv, _lastRenderPool);
+            return;
+          }
+          const altBtn = e.target.closest("[data-alt-deal]");
+          if (altBtn) {
+            const rk = altBtn.dataset.altDeal;
+            const found = _lastSameDateAlts.find((x) => x.o.row_key === rk);
+            if (!found) return;
+            focusedDealKey = rk;
+            activeOfferEv = found;
+            const listNode = el("index-list");
+            if (listNode) {
+              const prevRow = listNode.querySelector(".index-row.is-focused");
+              if (prevRow) prevRow.classList.remove("is-focused");
+              const nextRow = listNode.querySelector(`.index-row[data-deal="${CSS.escape(rk)}"]`);
+              if (nextRow) nextRow.classList.add("is-focused");
+            }
+            renderFolioPreview(found);
+            renderFolioReturns(found, _lastRenderPool);
+          }
+        });
+      }
+
+      const emptyBox = el("empty-state");
+      if (emptyBox) {
+        emptyBox.addEventListener("click", (e) => {
+          const btn = e.target.closest("[data-empty-action]");
+          if (!btn) return;
+          const act = btn.dataset.emptyAction;
+          clearTimeout(_searchTimer);
+          if (act === "show-redeye") state.excludeRedEye = false;
+          else if (act === "view-all") state.viewMode = "all";
+          else if (act === "clear-starred") state.starredOnly = false;
+          else if (act === "starred-all") { resetStateToDefaults(false); expandedGroups.clear(); state.viewMode = "all"; state.starredOnly = true; }
+          else if (act === "reset-view-all") { resetStateToDefaults(false); expandedGroups.clear(); state.viewMode = "all"; }
+          else if (act === "reset-all") { resetStateToDefaults(false); expandedGroups.clear(); }
+          state.page = 1;
+          renderAll({ animateRows: true });
+        });
+      }
+
+      const chartTabsEl = el("chart-city-tabs");
+      if (chartTabsEl) {
+        chartTabsEl.addEventListener("click", (e) => {
+          const btn = e.target.closest("button[data-city]");
+          if (!btn) return;
+          state.chartCity = btn.dataset.city || "";
+          renderTrendChart();
+        });
+      }
+
+      const trendSvg = el("trend-svg");
+      if (trendSvg) {
+        const leaveMarker = (e) => {
+          const m = e.target.closest(".pt-marker");
+          if (!m) return;
+          const nextM = e.relatedTarget && typeof e.relatedTarget.closest === "function"
+            ? e.relatedTarget.closest(".pt-marker")
+            : null;
+          if (!nextM) hideChartTooltip();
+        };
+        trendSvg.addEventListener("mouseover", (e) => {
+          const m = e.target.closest(".pt-marker");
+          if (m) showChartTooltip(m);
+        });
+        trendSvg.addEventListener("mouseout", leaveMarker);
+        trendSvg.addEventListener("focusin", (e) => {
+          const m = e.target.closest(".pt-marker");
+          if (m) showChartTooltip(m);
+        });
+        trendSvg.addEventListener("focusout", leaveMarker);
+      }
+
+      const skipLinkEl = document.querySelector(".skip-link");
+      if (skipLinkEl) {
+        skipLinkEl.addEventListener("click", (e) => {
+          const target = el("flight-explorer");
+          if (!target) return;
+          e.preventDefault();
+          target.focus({ preventScroll: true });
+          scrollToExplorerTop();
+        });
+      }
+
+      el("btn-baggage").addEventListener("click", () => { state.includeBaggage = !state.includeBaggage; state.page = 1; renderAll({ animateRows: false }); });
+      el("btn-redeye").addEventListener("click", () => { state.excludeRedEye = !state.excludeRedEye; state.page = 1; renderAll({ animateRows: false }); });
+      el("btn-theme").addEventListener("click", () => {
+        const curr = document.documentElement.dataset.theme === "light" ? "light" : "dark";
+        applyTheme(curr === "dark" ? "light" : "dark", true);
+      });
+      el("view-deals").addEventListener("click", () => { state.viewMode = "deals"; state.page = 1; renderAll({ animateRows: true }); });
+      el("view-inv").addEventListener("click", () => { state.viewMode = "inv"; state.page = 1; renderAll({ animateRows: true }); });
+      el("view-all").addEventListener("click", () => { state.viewMode = "all"; state.page = 1; renderAll({ animateRows: true }); });
+
+      el("chip-hol").addEventListener("click", () => {
+        state.holidayOpen = !state.holidayOpen;
+        if (!state.holidayOpen) state.holidayKeyword = "";
+        state.page = 1;
+        renderAll({ animateRows: false });
+      });
+      document.querySelectorAll("#holiday-chips [data-lw]").forEach((btn) => {
+        btn.addEventListener("click", () => { state.holidayKeyword = btn.dataset.lw || ""; state.page = 1; renderAll({ animateRows: false }); });
+      });
+
+      document.querySelectorAll("#origin-strip [data-origin]").forEach((btn) => {
+        btn.addEventListener("click", () => {
+          const picked = btn.dataset.origin || "";
+          state.origin = picked && state.origin === picked ? "" : picked;
+          state.page = 1;
+          renderAll({ animateRows: true });
+        });
+      });
+
+      el("chip-low-pto").addEventListener("click", () => { state.lowPtoOnly = !state.lowPtoOnly; state.page = 1; renderAll({ animateRows: false }); });
+      el("chip-long-trip").addEventListener("click", () => { state.longTripOnly = !state.longTripOnly; state.page = 1; renderAll({ animateRows: false }); });
+      el("btn-starred-only").addEventListener("click", () => { state.starredOnly = !state.starredOnly; state.page = 1; renderAll({ animateRows: false }); });
+      el("btn-group-dates").addEventListener("click", () => { state.groupDates = !state.groupDates; state.page = 1; renderAll({ animateRows: false }); });
+
+      el("btn-toggle-chart").addEventListener("click", () => {
+        chartOpen = !chartOpen;
+        el("btn-toggle-chart").setAttribute("aria-expanded", String(chartOpen));
+        setDrawerState(el("chart-drawer"), chartOpen);
+        if (chartOpen) renderTrendChart();
+        else hideChartTooltip();
+      });
+      el("btn-more-filters").addEventListener("click", () => {
+        moreOpen = !moreOpen;
+        el("btn-more-filters").setAttribute("aria-expanded", String(moreOpen));
+        setDrawerState(el("more-filters-drawer"), moreOpen);
+      });
+
+      el("btn-share-link").addEventListener("click", () => {
+        syncStateToHash();
+        const hashStr = buildHashString();
+        const shareUrl = `${location.href.split("#")[0]}${hashStr ? `#${hashStr}` : ""}`;
+        const fallbackCopy = () => {
+          try {
+            const ta = document.createElement("textarea");
+            ta.value = shareUrl; ta.setAttribute("readonly", "");
+            ta.style.position = "fixed"; ta.style.opacity = "0";
+            document.body.appendChild(ta); ta.select();
+            const ok = document.execCommand("copy");
+            document.body.removeChild(ta);
+            notifyToast(ok ? "已複製目前篩選連結" : "已更新網址篩選參數");
+          } catch (_) { notifyToast("已更新網址篩選參數"); }
+        };
+        if (window.isSecureContext && navigator.clipboard && navigator.clipboard.writeText) {
+          navigator.clipboard.writeText(shareUrl).then(() => notifyToast("已複製目前篩選連結")).catch(fallbackCopy);
+        } else fallbackCopy();
+      });
+
+      el("btn-reset").addEventListener("click", () => {
+        clearTimeout(_searchTimer);
+        resetStateToDefaults(false);
+        expandedGroups.clear();
+        renderAll({ animateRows: true });
+      });
+
+      el("f-date-from").addEventListener("change", (e) => {
+        const raw = e.target.value.trim();
+        if (raw && !isValidIsoDate(raw)) { e.target.value = state.dateFrom; return; }
+        state.dateFrom = raw;
+        if (state.dateFrom || state.dateTo) setSelectedMonths([]);
+        if (state.dateFrom && state.dateTo && state.dateFrom > state.dateTo) state.dateTo = state.dateFrom;
+        state.page = 1;
+        renderAll({ animateRows: false });
+      });
+      el("f-date-to").addEventListener("change", (e) => {
+        const raw = e.target.value.trim();
+        if (raw && !isValidIsoDate(raw)) { e.target.value = state.dateTo; return; }
+        state.dateTo = raw;
+        if (state.dateFrom || state.dateTo) setSelectedMonths([]);
+        if (state.dateFrom && state.dateTo && state.dateTo < state.dateFrom) state.dateFrom = state.dateTo;
+        state.page = 1;
+        renderAll({ animateRows: false });
+      });
+
+      const searchEl = el("f-search");
+      const commitSearch = () => {
+        state.search = searchEl.value.trim();
+        state.page = 1;
+        renderAll({ animateRows: false });
+      };
+      searchEl.addEventListener("compositionstart", () => { _isComposing = true; });
+      searchEl.addEventListener("compositionend", () => {
+        _isComposing = false;
+        clearTimeout(_searchTimer);
+        commitSearch();
+      });
+      searchEl.addEventListener("input", () => {
+        if (_isComposing) return;
+        clearTimeout(_searchTimer);
+        _searchTimer = setTimeout(commitSearch, 150);
+      });
+      el("f-airline").addEventListener("change", (e) => { state.airline = e.target.value; state.page = 1; renderAll({ animateRows: false }); });
+      el("f-carrier").addEventListener("change", (e) => { state.carrier = e.target.value; state.page = 1; renderAll({ animateRows: false }); });
+      el("f-origin").addEventListener("change", (e) => { state.origin = e.target.value; state.page = 1; renderAll({ animateRows: true }); });
+      el("f-tier").addEventListener("change", (e) => { state.tierFilter = e.target.value; state.page = 1; renderAll({ animateRows: false }); });
+      el("sort-select").addEventListener("change", (e) => {
+        const [k, d] = e.target.value.split(":");
+        state.sortKey = k || "price";
+        state.sortDir = d || "asc";
+        state.page = 1;
+        renderAll({ animateRows: false });
+      });
+
+      el("prev-page").addEventListener("click", () => {
+        if (state.page > 1) {
+          state.page--;
+          renderAll({ animateRows: true });
+          scrollToExplorerTop();
+          if (el("prev-page").disabled && el("flight-explorer")) el("flight-explorer").focus({ preventScroll: true });
+        }
+      });
+      el("next-page").addEventListener("click", () => {
+        if (state.page < _lastTotalPages) {
+          state.page++;
+          renderAll({ animateRows: true });
+          scrollToExplorerTop();
+          if (el("next-page").disabled && el("flight-explorer")) el("flight-explorer").focus({ preventScroll: true });
+        }
+      });
+
+      el("back-top").addEventListener("click", () => {
+        window.scrollTo({ top: 0, behavior: prefersReducedMotion() ? "auto" : "smooth" });
+      });
+      const backTopBtn = el("back-top");
+      let backTopVisible = false;
+      window.addEventListener("scroll", () => {
+        const show = window.scrollY > 360;
+        if (show !== backTopVisible) {
+          backTopVisible = show;
+          backTopBtn.classList.toggle("is-visible", show);
+        }
+      }, { passive: true });
+
+      el("sheet-close").addEventListener("click", closeMobileSheet);
+      el("sheet-backdrop").addEventListener("click", closeMobileSheet);
+      const sheetBar = document.querySelector(".sheet-bar");
+      if (sheetBar) {
+        let touchStartX = null;
+        let touchStartY = null;
+        const resetSwipe = () => { touchStartX = null; touchStartY = null; };
+        sheetBar.addEventListener("touchstart", (e) => {
+          if (e.touches.length === 1) {
+            touchStartX = e.touches[0].clientX;
+            touchStartY = e.touches[0].clientY;
+          } else {
+            resetSwipe();
+          }
+        }, { passive: true });
+        sheetBar.addEventListener("touchend", (e) => {
+          if (touchStartY !== null && e.changedTouches.length === 1) {
+            const dx = e.changedTouches[0].clientX - touchStartX;
+            const dy = e.changedTouches[0].clientY - touchStartY;
+            if (dy > 64 && dy > Math.abs(dx)) closeMobileSheet();
+          }
+          resetSwipe();
+        }, { passive: true });
+        sheetBar.addEventListener("touchcancel", resetSwipe, { passive: true });
+      }
+
+      if (mobileMq.addEventListener) mobileMq.addEventListener("change", syncMobileSheetState);
+      else if (mobileMq.addListener) mobileMq.addListener(syncMobileSheetState);
+      const onToolbarMqChange = () => {
+        syncResponsiveToolbar();
+        syncGlobalControlsUi();
+      };
+      if (mobileToolbarMq.addEventListener) mobileToolbarMq.addEventListener("change", onToolbarMqChange);
+      else if (mobileToolbarMq.addListener) mobileToolbarMq.addListener(onToolbarMqChange);
+
+      window.addEventListener("hashchange", () => {
+        clearTimeout(_searchTimer);
+        clearTimeout(_hashSyncTimer);
+        if (mobileSheetOpen) closeMobileSheet();
+        if (!readStateFromHash()) return;
+        _suppressHashWrite = true;
+        expandedGroups.clear();
+        renderAll({ animateRows: false });
+        _suppressHashWrite = false;
+      });
+
+      document.addEventListener("keydown", (e) => {
+        if (e.isComposing || e.keyCode === 229) return;
+        if (e.key === "Escape") {
+          if (mobileSheetOpen) { closeMobileSheet(); return; }
+          const tip = el("chart-tooltip");
+          if (tip && tip.classList.contains("visible")) {
+            hideChartTooltip();
+            return;
+          }
+          if (chartOpen) {
+            chartOpen = false;
+            el("btn-toggle-chart").setAttribute("aria-expanded", "false");
+            setDrawerState(el("chart-drawer"), false);
+            el("btn-toggle-chart").focus({ preventScroll: true });
+            return;
+          }
+          if (moreOpen) {
+            moreOpen = false;
+            el("btn-more-filters").setAttribute("aria-expanded", "false");
+            setDrawerState(el("more-filters-drawer"), false);
+            el("btn-more-filters").focus({ preventScroll: true });
+            return;
+          }
+          if (state.holidayOpen && el("holiday-drawer")) {
+            state.holidayOpen = false;
+            state.holidayKeyword = "";
+            state.page = 1;
+            renderAll({ animateRows: false });
+            el("chip-hol").focus({ preventScroll: true });
+          }
           return;
         }
-        let closedTrigger = null;
-        if (chartDrawer && btnToggleChart.getAttribute("aria-expanded") === "true") {
-          btnToggleChart.setAttribute("aria-expanded", "false");
-          Motion.hideChartTooltip(chartTip);
-          Motion.toggleDrawer(chartDrawer, false);
-          closedTrigger = btnToggleChart;
-        } else if (moreDrawer && btnMore.getAttribute("aria-expanded") === "true") {
-          btnMore.setAttribute("aria-expanded", "false");
-          Motion.toggleDrawer(moreDrawer, false);
-          closedTrigger = btnMore;
-        } else if (holDrawer && state.holidayOpen) {
-          state.holidayOpen = false;
-          state.holidayKeyword = "";
-          syncHolidayAria();
-          document.querySelectorAll("#holiday-chips .w-chip").forEach((b) => {
-            b.setAttribute("aria-pressed", String(b.dataset.lw === ""));
-          });
-          Motion.toggleDrawer(holDrawer, false);
-          state.page = 1;
-          renderTableSection(getBasePool(), { animateRows: true });
-          closedTrigger = chipHol;
-        }
-        if (closedTrigger) closedTrigger.focus({ preventScroll: true });
-        return;
-      }
-      if (e.key === "/" && !e.ctrlKey && !e.metaKey && !e.altKey) {
-        const tag = document.activeElement?.tagName;
-        if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT" || document.activeElement?.isContentEditable) return;
-        const searchEl = document.getElementById("f-search");
-        if (!searchEl || !moreDrawer) return;
-        e.preventDefault();
-        Motion.revealWellNow();
-        if (btnMore.getAttribute("aria-expanded") !== "true") {
-          btnMore.setAttribute("aria-expanded", "true");
-          Motion.toggleDrawer(moreDrawer, true, () => searchEl.focus());
-        } else {
+        if (e.key === "/" && !e.ctrlKey && !e.metaKey && !e.altKey) {
+          if (mobileSheetOpen) return;
+          const tag = document.activeElement && document.activeElement.tagName;
+          if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT" || (document.activeElement && document.activeElement.isContentEditable)) return;
+          const searchEl = el("f-search");
+          if (!searchEl) return;
+          e.preventDefault();
+          if (!moreOpen) {
+            moreOpen = true;
+            el("btn-more-filters").setAttribute("aria-expanded", "true");
+            setDrawerState(el("more-filters-drawer"), true);
+          }
           searchEl.focus();
         }
-      }
-    });
+      });
+    }
 
     function boot() {
       if (_isBooted) return;
       _suppressHashWrite = true;
+      applyTheme(document.documentElement.dataset.theme === "light" ? "light" : "dark", false);
+      setDrawerState(el("holiday-drawer"), state.holidayOpen);
+      setDrawerState(el("more-filters-drawer"), moreOpen);
+      setDrawerState(el("chart-drawer"), chartOpen);
+      setDrawerState(el("active-filters-bar"), false);
+      syncMobileSheetState();
+      syncResponsiveToolbar();
       readStateFromHash();
-      syncControlsFromState();
+      bindEvents();
       renderStaleNotice();
-      renderAll({ animateHero: false, animateRows: false });
+      renderAll({ animateRows: false });
       _suppressHashWrite = false;
       _isBooted = true;
-      Motion.init();
     }
 
     if (document.readyState === "loading") {
@@ -4631,11 +5103,33 @@ details.threshold-drawer .table-scroll { overflow-x: auto; }
     } else {
       boot();
     }
+  })();
   </script>
 </body>
 </html>
 """
 )
+
+def _serialize_return_options(options: tuple[Any, ...] | list[Any]) -> list[dict[str, Any]]:
+    """將 ReturnFlightOption 序列化為報表前端與 latest.json 共用的字典陣列。"""
+    return [
+        {
+            "id": ro.id,
+            "flight_no": ro.flight_no,
+            "airline_name": ro.airline_name,
+            "depart_time": ro.depart_time,
+            "arrival_time": ro.arrival_time,
+            "next_day": bool(ro.next_day),
+            "duration_minutes": int(ro.duration_minutes),
+            "price_delta": int(ro.price_delta),
+            "is_base": bool(ro.is_base),
+        }
+        for ro in options
+    ]
+
+
+_CARRIER_TO_CODE: dict[str, int] = {"fsc": 0, "lcc": 1, "unknown": 2}
+_TIER_TO_CODE: dict[str, int] = {"none": 0, "B": 1, "A": 2, "S": 3}
 
 
 def _build_latest_json_payload(
@@ -4646,13 +5140,26 @@ def _build_latest_json_payload(
     baggage_fee: int,
     exclude_redeye: bool,
     max_pto_days: int,
+    redeye_start_hour: int = 0,
+    redeye_end_hour: int = 6,
+    url_cache: dict[str, str] | None = None,
+    redeye_cache: dict[str, bool] | None = None,
 ) -> dict[str, Any]:
     """組裝供外部程式／AI 直接讀取的扁平結構化 latest.json 內容。"""
+    u_cache = url_cache if url_cache is not None else {}
+    r_cache = redeye_cache if redeye_cache is not None else {}
     offers: list[dict[str, Any]] = []
     for item in analysis.evaluated_offers:
         o = item.offer
         cal = item.calendar_info
-        _, _, is_red_eye = classify_departure_slot(o.depart_time)
+        is_red_eye = r_cache.get(o.depart_time)
+        if is_red_eye is None:
+            is_red_eye = is_redeye_departure(o.depart_time, redeye_start_hour, redeye_end_hour)
+            r_cache[o.depart_time] = is_red_eye
+        safe_u = u_cache.get(o.booking_url)
+        if safe_u is None:
+            safe_u = _sanitize_url(o.booking_url)
+            u_cache[o.booking_url] = safe_u
         tier_bare = item.tier_bare if item.tier_bare != "none" or not item.is_deal else item.tier
 
         signals: list[str] = []
@@ -4692,7 +5199,7 @@ def _build_latest_json_payload(
             "tier_bare": tier_bare,
             "is_deal": bool(item.is_deal),
             "is_red_eye": bool(is_red_eye),
-            "booking_url": _sanitize_url(o.booking_url),
+            "booking_url": safe_u,
         }
         if cal.dest_holidays:
             row["dest_holidays"] = list(cal.dest_holidays)
@@ -4700,6 +5207,8 @@ def _build_latest_json_payload(
             row["signals"] = signals
         if item.google_insight_note:
             row["google_insight"] = item.google_insight_note
+        if o.return_options:
+            row["return_options"] = _serialize_return_options(o.return_options)
         offers.append(row)
 
     return {
@@ -4723,7 +5232,7 @@ def generate_reports(
     lcc_baggage_estimate_twd: int | None = None,
     update_latest: bool = True,
 ) -> tuple[Path, Path]:
-    """產出 Dusk 暮色攝影沉浸風格輕量 HTML 報表（正規化 JSON、原子寫入、自動清理舊報表）與 Excel 相容 CSV。"""
+    """產出雙主題曜石溫炭單層毛玻璃（範本 A）輕量 HTML 報表（正規化 JSON、原子寫入、自動清理舊報表）與 Excel 相容 CSV。"""
     reports_dir.mkdir(parents=True, exist_ok=True)
     ts = generated_at or now_taipei()
     stamp = ts.strftime("%Y%m%d_%H%M%S")
@@ -4740,6 +5249,8 @@ def generate_reports(
         else (config.general.lcc_baggage_estimate_twd if config else 2200)
     )
     exclude_redeye = config.general.exclude_redeye if config else True
+    redeye_start_hour = config.general.redeye_start_hour if config else 0
+    redeye_end_hour = config.general.redeye_end_hour if config else 6
     max_pto_days = config.general.max_pto_days if config else 3
     keep_count = config.paths.reports_keep_count if config else 14
 
@@ -4761,11 +5272,17 @@ def generate_reports(
                 }
             )
 
-    # 正規化雙表壓縮：大幅減少重複 URL 與冗長鍵名，讓報表體積縮減 ~90%
+    # 正規化雙表＋字典壓縮：大幅減少重複 URL、Google 註解與枚舉字串，讓報表體積與解析時間最小化
     trip_index: dict[tuple[str, str, str, str, str], int] = {}
     trips_table: list[list[Any]] = []
     airline_index: dict[str, int] = {}
     airlines_table: list[str] = []
+    gnote_index: dict[str, int] = {}
+    gnotes_table: list[str] = []
+    url_cache: dict[str, str] = {}
+    tfs_cache: dict[str, str] = {}
+    redeye_cache: dict[str, bool] = {}
+    slot_label_cache: dict[str, str] = {}
 
     def _get_airline_idx(name: str) -> int:
         if not name:
@@ -4776,6 +5293,23 @@ def generate_reports(
             airline_index[name] = idx
             airlines_table.append(name)
         return idx
+
+    def _get_gnote_idx(note: str) -> int:
+        if not note:
+            return -1
+        idx = gnote_index.get(note)
+        if idx is None:
+            idx = len(gnotes_table)
+            gnote_index[note] = idx
+            gnotes_table.append(note)
+        return idx
+
+    def _get_tfs(url: str) -> str:
+        tok = tfs_cache.get(url)
+        if tok is None:
+            tok = _extract_google_tfs_or_url(url)
+            tfs_cache[url] = tok
+        return tok
 
     compact_offers: list[list[Any]] = []
     for item in analysis.evaluated_offers:
@@ -4800,14 +5334,20 @@ def generate_reports(
                     cal.holiday_label,
                     cal.pto_days,
                     list(cal.dest_holidays),
-                    _extract_google_tfs_or_url(o.booking_url),
+                    _get_tfs(o.booking_url),
                     o.dest_country,
                 ]
             )
+        elif trips_table[t_idx][10] == "#" and o.booking_url:
+            cand_tfs = _get_tfs(o.booking_url)
+            if cand_tfs != "#":
+                trips_table[t_idx][10] = cand_tfs
 
         a_idx = _get_airline_idx(o.airline_name)
-        lcc_idx = _get_airline_idx(item.fsc_inversion_lcc_airline) if item.fsc_inversion_lcc_airline else -1
-        _, _, is_red_eye = classify_departure_slot(o.depart_time)
+        is_red_eye = redeye_cache.get(o.depart_time)
+        if is_red_eye is None:
+            is_red_eye = is_redeye_departure(o.depart_time, redeye_start_hour, redeye_end_hour)
+            redeye_cache[o.depart_time] = is_red_eye
 
         flags = 0
         if item.is_deal:
@@ -4818,50 +5358,45 @@ def generate_reports(
             flags |= 4
         if item.is_historical_low_90d:
             flags |= 8
-        if item.is_p5_90d:
-            flags |= 16
-        if item.is_single_day_plunge:
-            flags |= 32
         if o.stops == 0:
             flags |= 64
-        if item.is_google_62d_low:
-            flags |= 128
-        if item.is_google_fsc_breakthrough:
-            flags |= 256
 
         ref_bare = item.bare_ref_price or o.price
         ref_bag = item.market_ref_price or item.effective_price or o.price
         tier_bag = item.tier
         tier_bare = item.tier_bare if item.tier_bare != "none" or not item.is_deal else item.tier
 
-        compact_offers.append(
-            [
-                t_idx,
-                a_idx,
-                o.carrier_type,
-                o.depart_time,
-                o.arrival_time,
-                o.duration_minutes,
-                o.price,
-                item.baggage_fee_added,
-                ref_bare,
-                ref_bag,
-                item.fsc_inversion_bare_diff,
-                item.fsc_inversion_diff,
-                lcc_idx,
-                tier_bag,
-                tier_bare,
-                item.single_day_drop_twd,
-                flags,
-                item.google_insight_note,
-            ]
-        )
+        row_compact: list[Any] = [
+            t_idx,
+            a_idx,
+            _CARRIER_TO_CODE.get(o.carrier_type, o.carrier_type),
+            o.depart_time,
+            o.arrival_time,
+            o.duration_minutes,
+            o.price,
+            item.baggage_fee_added,
+            ref_bare,
+            ref_bag,
+            item.fsc_inversion_bare_diff,
+            item.fsc_inversion_diff,
+            -1,
+            _TIER_TO_CODE.get(tier_bag, tier_bag),
+            _TIER_TO_CODE.get(tier_bare, tier_bare),
+            item.single_day_drop_twd,
+            flags,
+            _get_gnote_idx(item.google_insight_note),
+        ]
+        if o.return_options:
+            row_compact.append(_serialize_return_options(o.return_options))
+        compact_offers.append(row_compact)
 
     payload = {
         "trips": trips_table,
         "airlines": airlines_table,
+        "gnotes": gnotes_table,
         "offers": compact_offers,
         "city_photos": CITY_PHOTOS,
+        "hero_photo_url": _sanitize_url(HERO_PHOTO_URL),
         "baggage_fee": baggage_fee,
         "exclude_redeye": exclude_redeye,
         "max_pto_days": max_pto_days,
@@ -4870,7 +5405,6 @@ def generate_reports(
 
     rendered = _HTML_TEMPLATE.render(
         generated_at=ts.strftime("%Y-%m-%d %H:%M"),
-        hero_photo_url=_sanitize_url(HERO_PHOTO_URL),
         long_weekends=long_weekends,
         threshold_rows=threshold_rows,
         lcc_baggage_estimate_twd=baggage_fee,
@@ -4891,6 +5425,10 @@ def generate_reports(
             baggage_fee=baggage_fee,
             exclude_redeye=exclude_redeye,
             max_pto_days=max_pto_days,
+            redeye_start_hour=redeye_start_hour,
+            redeye_end_hour=redeye_end_hour,
+            url_cache=url_cache,
+            redeye_cache=redeye_cache,
         )
         _atomic_write_text(
             latest_json,
@@ -4927,7 +5465,15 @@ def generate_reports(
         ]
     ]
     for item in analysis.evaluated_offers:
-        _, slot_label, _ = classify_departure_slot(item.offer.depart_time)
+        dep_t = item.offer.depart_time
+        slot_label = slot_label_cache.get(dep_t)
+        if slot_label is None:
+            _, slot_label, _ = classify_departure_slot(dep_t)
+            slot_label_cache[dep_t] = slot_label
+        safe_u = url_cache.get(item.offer.booking_url)
+        if safe_u is None:
+            safe_u = _sanitize_url(item.offer.booking_url)
+            url_cache[item.offer.booking_url] = safe_u
         csv_lines.append(
             [
                 _sanitize_csv_cell(v)
@@ -4945,7 +5491,7 @@ def generate_reports(
                     item.calendar_info.trip_category_zh,
                     item.calendar_info.holiday_label,
                     item.calendar_info.pto_days,
-                    item.offer.depart_time,
+                    dep_t,
                     item.offer.arrival_time,
                     slot_label,
                     item.offer.duration_minutes,
@@ -4955,7 +5501,7 @@ def generate_reports(
                     item.savings_vs_threshold,
                     round(item.avg_price_30d) if item.avg_price_30d else "",
                     "、".join(item.calendar_info.dest_holidays),
-                    _sanitize_url(item.offer.booking_url),
+                    safe_u,
                 )
             ]
         )

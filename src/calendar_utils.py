@@ -299,14 +299,17 @@ class HolidayCalendar:
         config: AppConfig,
         dest_cfg: DestinationConfig,
         today: date | None = None,
+        *,
+        scan_combos_override: list[ScanCombo] | tuple[ScanCombo, ...] | None = None,
     ) -> list[tuple[date, date]]:
-        """依個別目的地設定產生未來三個月去回日期組合（強制符合 max_pto_days）。"""
+        """依個別目的地（或特定航線覆寫）設定產生未來區間去回日期組合（強制符合 max_pto_days）。"""
         base = today or today_taipei()
         win_start = base + timedelta(days=config.general.min_days_ahead)
         win_end = base + timedelta(days=config.general.max_days_ahead)
 
-        if dest_cfg.scan_combos:
-            combos = list(dest_cfg.scan_combos)
+        raw_combos = scan_combos_override if scan_combos_override else dest_cfg.scan_combos
+        if raw_combos:
+            combos = list(raw_combos)
         else:
             sample_weekdays = sorted(set(config.scanner.weekday_sample_days) | set(config.scanner.weekend_sample_days))
             combos = [

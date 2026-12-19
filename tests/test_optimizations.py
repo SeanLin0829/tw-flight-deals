@@ -364,3 +364,406 @@ def test_backfill_plan_supports_custom_max_shards_and_r3_threshold(tmp_path: Pat
     assert plan_r3_skip["should_backfill"] is False
     assert plan_r3_skip["failed_count"] == 60
 
+
+def test_route_pair_scan_combos_override_and_isolation(tmp_path: Path) -> None:
+    """驗證 RoutePair.scan_combos 從 YAML 正確載入且僅影響指定航線，不影響同城其他航線。"""
+    from src.config_loader import load_config
+    from src.pipeline import build_scan_tasks
+
+    cfg_file = tmp_path / "config.yaml"
+    cfg_file.write_text(
+        """
+general:
+  min_days_ahead: 7
+  max_days_ahead: 35
+  max_pto_days: 3
+  origins: ["TPE", "RMQ"]
+scanner:
+  concurrency: 1
+  delay_min_seconds: 0.0
+  delay_max_seconds: 0.0
+  include_holiday_combos: false
+destinations:
+  - code: "SGN"
+    name: "胡志明市"
+    country: "VN"
+    airports: ["SGN"]
+    route_pairs:
+      - origin: "TPE"
+        dest: "SGN"
+      - origin: "RMQ"
+        dest: "SGN"
+        scan_combos: [[4, 5]]
+    scan_combos: [[3, 5], [4, 5], [5, 4]]
+    thresholds:
+      lcc: { weekday: 4500, weekend: 6000, holiday: 8500 }
+      fsc: { weekday: 8500, weekend: 10500, holiday: 11500 }
+""",
+        encoding="utf-8",
+    )
+    cfg = load_config(cfg_file)
+    cal = HolidayCalendar(cfg.holidays, years=[2027])
+    tasks = build_scan_tasks(cfg, cal, cfg.destinations, today=date(2027, 1, 1), shuffle=False)
+    tpe_tasks = [t for t in tasks if t[0] == "TPE"]
+    rmq_tasks = [t for t in tasks if t[0] == "RMQ"]
+
+    assert len(tpe_tasks) > len(rmq_tasks)
+    assert all(t[5].weekday() in (3, 4, 5) for t in tpe_tasks)
+    assert len(rmq_tasks) == 5   # Jan 8, 15, 22, 29, Feb 5 (all Fridays in window)
+    assert all(t[5].weekday() == 4 and (t[6] - t[5]).days == 4 for t in rmq_tasks)
+
+
+def test_cli_delay_override_and_validation(tmp_path: Path, sample_config: AppConfig) -> None:
+    """驗證 --delay-min/--delay-max 覆寫與非法區間（min > max）拒絕。"""
+    cfg_file = tmp_path / "config.yaml"
+    cfg_file.write_text(
+        """
+general:
+  min_days_ahead: 7
+  max_days_ahead: 30
+  max_pto_days: 3
+scanner:
+  concurrency: 2
+  delay_min_seconds: 0.7
+  delay_max_seconds: 1.1
+destinations:
+  - code: "OKA"
+    name: "沖繩"
+    country: "JP"
+    airports: ["OKA"]
+    origins: ["TPE"]
+    scan_combos: [[4, 4]]
+    thresholds:
+      lcc: { weekday: 5000, weekend: 6500, holiday: 8500 }
+      fsc: { weekday: 8500, weekend: 10000, holiday: 12500 }
+""",
+        encoding="utf-8",
+    )
+    parser = build_parser()
+    # 非法區間應回傳 1
+    bad_args = parser.parse_args(["--config", str(cfg_file), "--delay-min", "2.0", "--delay-max", "1.0"])
+    assert run_scan(bad_args) == 1
+
+    # 合法覆寫應傳遞進 run_scan_pipeline
+    good_args = parser.parse_args(
+        ["--config", str(cfg_file), "--delay-min", "0.90", "--delay-max", "1.50", "--dry-run", "--no-email"]
+    )
+    captured: list[AppConfig] = []
+
+    def _fake_pipeline(cfg: AppConfig, **kwargs: object) -> object:
+        captured.append(cfg)
+        from src.pipeline import ScanRunSummary
+
+        now = datetime(2027, 1, 1, 9, 0, tzinfo=TAIPEI_TZ)
+        return ScanRunSummary(
+            started_at=now,
+            finished_at=now,
+            queries_planned=0,
+            queries_executed=0,
+            queries_failed=0,
+            blocked_count=0,
+            circuit_tripped=False,
+            status="ok",
+            exit_code=0,
+        )
+
+    with patch("main.run_scan_pipeline", side_effect=_fake_pipeline):
+        rc = run_scan(good_args)
+    assert rc == 0
+    assert len(captured) == 1
+    assert captured[0].scanner.delay_min_seconds == pytest.approx(0.90)
+    assert captured[0].scanner.delay_max_seconds == pytest.approx(1.50)
+
+
+def test_report_includes_rmq_origin_filter_and_whitelist(tmp_path: Path, sample_config: AppConfig, tmp_db: FlightDatabase) -> None:
+    """驗證互動式報表已包含台中 RMQ 下拉選項與 URL 參數白名單。"""
+    cal = HolidayCalendar(sample_config.holidays, years=[2027])
+    offers = [make_offer(origin="RMQ", dest="NRT", price=9800)]
+    analysis = evaluate_offers(offers, config=sample_config, calendar=cal, db=tmp_db, record_to_db=False)
+    html_path, _ = generate_reports(
+        analysis,
+        reports_dir=tmp_path / "reports",
+        long_weekends=[],
+        config=sample_config,
+        update_latest=False,
+    )
+    html = html_path.read_text(encoding="utf-8")
+    assert '<option value="RMQ">台中 RMQ</option>' in html
+    assert 'org === "RMQ"' in html
+
+
+def test_fetcher_warmup_rate_limited_and_sgsync_short_circuit(
+    sample_config: AppConfig, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """驗證 warmup 必經限流器，且 warmup 遇 /sgsync 時立即攔截並關閉 client，絕不發送後續 /search。"""
+    import src.fetcher as fetcher_mod
+
+    calls: list[str] = []
+    closed_clients: list[bool] = []
+    wait_calls: list[int] = []
+
+    class FakeResp:
+        def __init__(self, url: str, status_code: int = 200, text: str = "<html></html>") -> None:
+            self.url = url
+            self.status_code = status_code
+            self.text = text
+
+    class FakeClient:
+        def __init__(self, **kwargs: object) -> None:
+            self.closed = False
+
+        def get(self, url: str, params: dict | None = None, headers: dict | None = None) -> FakeResp:
+            calls.append(url)
+            if url == fetcher_mod._GOOGLE_FLIGHTS_WARMUP_URL:
+                return FakeResp("https://www.google.com/sgsync?ei=test", status_code=200)
+            return FakeResp(url, status_code=200)
+
+        def close(self) -> None:
+            self.closed = True
+            closed_clients.append(True)
+
+    monkeypatch.setattr(fetcher_mod, "_PRIMP_CLIENT_CLS", FakeClient)
+    limiter = GlobalRateLimiter(0.0, 0.0, sleep_fn=lambda _: None)
+    orig_wait = limiter.wait
+
+    def _counting_wait() -> None:
+        wait_calls.append(1)
+        orig_wait()
+
+    limiter.wait = _counting_wait  # type: ignore[method-assign]
+
+    cfg = replace(sample_config, scanner=replace(sample_config.scanner, max_retries=0))
+    fetcher = GoogleFlightsFetcher(
+        cfg,
+        rate_limiter=limiter,
+        warmup_session=True,
+        sleep_fn=lambda _: None,
+    )
+    res = fetcher.fetch_route_result(
+        origin="TPE",
+        dest="NRT",
+        dest_city_code="TYO",
+        dest_city_name="東京",
+        dest_country="JP",
+        depart_date=date(2027, 1, 15),
+        return_date=date(2027, 1, 19),
+    )
+    assert res.status == "blocked"
+    assert calls == [fetcher_mod._GOOGLE_FLIGHTS_WARMUP_URL]  # 絕未送出 /search
+    assert len(closed_clients) == 1
+    assert len(wait_calls) == 2  # /search loop wait + warmup wait
+
+
+def test_circuit_breaker_empty_preserves_streak_gentle_cooldown_and_recovery() -> None:
+    """驗證 record_empty 不歸零連敗、混合連敗觸發溫和冷卻且受防抖保護，以及連續成功觸發回調。"""
+    pauses: list[float] = []
+    cooldowns: list[int] = []
+    recoveries: list[int] = []
+    now = [100.0]
+
+    cb = CircuitBreaker(
+        cooldown_after_blocks=5,
+        trip_threshold=20,
+        soft_cooldown_after=5,
+        soft_trip_threshold=25,
+        combined_cooldown_after=3,
+        cooldown_debounce_seconds=120.0,
+        recovery_successes=3,
+        monotonic_fn=lambda: now[0],
+        sleep_fn=lambda _: None,
+        on_pause=pauses.append,
+        on_cooldown=lambda: cooldowns.append(1),
+        on_recovery=lambda: recoveries.append(1),
+    )
+    assert cb.record_block() is False
+    cb.record_empty()  # 空班絕不可歸零連敗
+    assert cb.record_soft_throttle() == "ok"
+    assert cb.record_block() is False  # 合併連敗=3 -> 觸發溫和冷卻
+    assert len(pauses) == 1 and 15.0 <= pauses[0] <= 22.0
+    assert len(cooldowns) == 1
+
+    # 防抖期間再連敗不重複溫和冷卻
+    now[0] = 150.0
+    assert cb.record_soft_throttle() == "ok"
+    assert len(pauses) == 1
+
+    # 連續 3 次真正有報價成功 -> 觸發 on_recovery
+    for _ in range(3):
+        cb.record_success()
+    assert len(recoveries) == 1
+
+    # GlobalRateLimiter.speed_up 不低於基準；slow_down 在基準 > max_cap 時不可反向加速
+    limiter = GlobalRateLimiter(0.85, 1.15, sleep_fn=lambda _: None)
+    limiter.slow_down(0.20, max_cap=1.60)
+    assert limiter._min_interval == pytest.approx(1.05)
+    limiter.speed_up(0.10)
+    assert limiter._min_interval == pytest.approx(0.95)
+    limiter.speed_up(0.50)
+    assert limiter._min_interval == pytest.approx(0.85)
+    assert limiter._max_interval == pytest.approx(1.15)
+
+    high_limiter = GlobalRateLimiter(2.0, 2.5, sleep_fn=lambda _: None)
+    high_limiter.slow_down(0.20, max_cap=1.60)
+    assert high_limiter._min_interval >= 2.0
+    assert high_limiter._max_interval >= 2.5
+
+    # CircuitBreaker 一旦熔斷，並行重入絕不再次冷卻睡覺或覆寫原因
+    sleeps: list[float] = []
+    cb_tripped = CircuitBreaker(
+        cooldown_after_blocks=1,
+        trip_threshold=2,
+        probe_size=0,
+        window_size=10,
+        sleep_fn=sleeps.append,
+    )
+    assert cb_tripped.record_block() is False
+    sleeps.clear()
+    assert cb_tripped.record_block() is True
+    orig_reason = cb_tripped.trip_reason
+    assert cb_tripped.record_block() is True
+    assert cb_tripped.record_soft_throttle() == "tripped"
+    assert sleeps == []
+    assert cb_tripped.trip_reason == orig_reason
+
+
+def test_transient_data_error_retains_independent_retry_budget_after_block(sample_config: AppConfig) -> None:
+    """驗證前置 BlockedPageError 後遇 errorHasStatus 仍保有獨立軟限流重試次數。"""
+    seq = iter(
+        [
+            "<html>consent.google.com</html>",  # attempt 1: BlockedPageError
+            '<html><script class="ds:1">data:errorHasStatus</script></html>',  # soft retry 1
+            '<html><script class="ds:1">data:errorHasStatus</script></html>',  # soft retry 2
+            '<html><script class="ds:1">data:errorHasStatus</script></html>',  # 耗盡 2 次軟重試
+        ]
+    )
+    calls = 0
+
+    def _fake_fetch(_q: object) -> str:
+        nonlocal calls
+        calls += 1
+        return next(seq)
+
+    cfg = replace(sample_config, scanner=replace(sample_config.scanner, max_retries=2))
+    fetcher = GoogleFlightsFetcher(
+        cfg,
+        fetch_html_fn=_fake_fetch,
+        retry_transient_data=True,
+        sleep_fn=lambda _: None,
+    )
+    res = fetcher.fetch_route_result(
+        origin="TPE",
+        dest="NRT",
+        dest_city_code="TYO",
+        dest_city_name="東京",
+        dest_country="JP",
+        depart_date=date(2027, 1, 15),
+        return_date=date(2027, 1, 19),
+    )
+    assert calls == 4
+    assert res.status == "error"
+
+
+def test_rmq_empty_cache_lifecycle_and_sentinel(
+    tmp_path: Path, sample_config: AppConfig, tmp_db: FlightDatabase
+) -> None:
+    """驗證 RMQ 專屬空查快取：連2次才略過、CRC32交錯、ok立即清除、TPE永不略過、哨兵防毒化與過期清理。"""
+    from src.pipeline import FetchBatchResult, finalize_scan_pipeline, run_scan_pipeline
+
+    today = date(2027, 1, 10)
+    dep1, ret1 = date(2027, 2, 5), date(2027, 2, 9)
+    dep_past = date(2027, 1, 5)
+    k_rmq1 = tmp_db.build_empty_cache_key("RMQ", "BKK", dep1, ret1, max_stops=0, exclude_redeye=True)
+    k_past = tmp_db.build_empty_cache_key("RMQ", "HAN", dep_past, dep_past, max_stops=0, exclude_redeye=True)
+
+    # 第 1 次 empty 不略過
+    tmp_db.update_empty_task_cache([], [(k_rmq1, dep1.isoformat()), (k_past, dep_past.isoformat())], today=today)
+    assert k_rmq1 not in tmp_db.get_skippable_empty_tasks(today=today + timedelta(days=1))
+
+    # 連第 2 次 empty -> 依 CRC32 進入 1..7 天冷卻，隔天至少在 next_probe_date 前可略過或恰好當日重探
+    tmp_db.update_empty_task_cache([], [(k_rmq1, dep1.isoformat())], today=today + timedelta(days=1))
+    with tmp_db._session() as conn:
+        row = conn.execute("SELECT consecutive_empty, next_probe_date FROM empty_task_cache WHERE task_key=?", (k_rmq1,)).fetchone()
+    assert int(row["consecutive_empty"]) == 2
+    probe_d = date.fromisoformat(row["next_probe_date"])
+    assert 1 <= (probe_d - (today + timedelta(days=1))).days <= 7
+    assert k_rmq1 in tmp_db.get_skippable_empty_tasks(today=today + timedelta(days=1))
+    assert k_rmq1 not in tmp_db.get_skippable_empty_tasks(today=probe_d)
+
+    # 篩選指紋變更 -> key 不同不命中
+    k_diff_stops = tmp_db.build_empty_cache_key("RMQ", "BKK", dep1, ret1, max_stops=1, exclude_redeye=True)
+    assert k_diff_stops not in tmp_db.get_skippable_empty_tasks(today=today + timedelta(days=1))
+
+    # 回 ok 立即刪除快取
+    tmp_db.update_empty_task_cache([k_rmq1], [], today=today + timedelta(days=2))
+    assert k_rmq1 not in tmp_db.get_skippable_empty_tasks(today=today + timedelta(days=2))
+
+    # prune_old_data 清理過期出發日項目
+    tmp_db.prune_old_data(retention_days=30, today=today)
+    with tmp_db._session() as conn:
+        assert conn.execute("SELECT COUNT(*) FROM empty_task_cache WHERE task_key=?", (k_past,)).fetchone()[0] == 0
+
+    # TPE/TSA 即使在快取表內也絕不被 run_scan_pipeline 略過
+    tpe_cfg = replace(
+        sample_config,
+        general=replace(sample_config.general, max_days_ahead=20),
+        destinations=[
+            replace(
+                sample_config.destinations[2],  # OKA
+                route_pairs=[
+                    sample_config.destinations[2].route_pairs[0],  # TPE->OKA
+                    type(sample_config.destinations[2].route_pairs[0])("RMQ", "OKA"),
+                ],
+            )
+        ],
+    )
+    cal = HolidayCalendar(tpe_cfg.holidays, years=[2027])
+    wins = cal.generate_search_windows_for_destination(tpe_cfg, tpe_cfg.destinations[0], today=today)
+    w_dep, w_ret = wins[0]
+    k_tpe_cached = tmp_db.build_empty_cache_key("TPE", "OKA", w_dep, w_ret, max_stops=0, exclude_redeye=True)
+    k_rmq_cached = tmp_db.build_empty_cache_key("RMQ", "OKA", w_dep, w_ret, max_stops=0, exclude_redeye=True)
+    for d_off in (0, 1):
+        tmp_db.update_empty_task_cache([], [(k_tpe_cached, w_dep.isoformat()), (k_rmq_cached, w_dep.isoformat())], today=today - timedelta(days=2 - d_off))
+
+    executed_routes: list[tuple[str, date]] = []
+
+    class RecordingFetcher(GoogleFlightsFetcher):
+        def fetch_route_result(self, *, origin: str, dest: str, depart_date: date, **kwargs: object) -> FetchResult:
+            executed_routes.append((origin, depart_date))
+            return FetchResult(offers=[make_offer(origin=origin, dest=dest, dest_city_code="OKA", dest_city_name="沖繩", dest_country="JP", depart_date=depart_date, return_date=kwargs["return_date"])], status="ok")  # type: ignore[arg-type]
+
+    summary = run_scan_pipeline(
+        tpe_cfg,
+        no_email=True,
+        dry_run=False,
+        today=today,
+        fetcher=RecordingFetcher(tpe_cfg, warmup_session=False, sleep_fn=lambda _: None),
+        db=tmp_db,
+        shuffle_tasks=False,
+    )
+    assert ( "TPE", w_dep ) in executed_routes
+    assert ( "RMQ", w_dep ) not in executed_routes
+    assert summary.queries_skipped_empty == 1
+
+    # TPE/TSA 基準有班率 < 85% 時，防毒化哨兵擋下寫入 RMQ 空查快取
+    rmq_probe_key = tmp_db.build_empty_cache_key("RMQ", "OKA", date(2027, 3, 5), date(2027, 3, 8), max_stops=0, exclude_redeye=True)
+    t_now = datetime(2027, 1, 10, 10, 0, tzinfo=TAIPEI_TZ)
+    poisoned_batch = FetchBatchResult(
+        started_at=t_now,
+        finished_at=t_now,
+        queries_planned=11,
+        queries_executed=11,
+        queries_failed=0,
+        blocked_count=0,
+        circuit_tripped=False,
+        error_samples=[],
+        offers=[make_offer(origin="TPE", dest="OKA")],
+        succeeded_tasks=[f"TPE|OKA|2027-02-{i:02d}|2027-02-{i+3:02d}" for i in range(1, 11)] + ["RMQ|OKA|2027-03-05|2027-03-08"],
+        ok_tasks=["TPE|OKA|2027-02-01|2027-02-04"],  # 僅 1/10 (10%) 有班
+        empty_tasks=[f"TPE|OKA|2027-02-{i:02d}|2027-02-{i+3:02d}" for i in range(2, 11)] + ["RMQ|OKA|2027-03-05|2027-03-08"],
+    )
+    finalize_scan_pipeline(tpe_cfg, poisoned_batch, no_email=True, dry_run=False, today=today, db=tmp_db)
+    with tmp_db._session() as conn:
+        assert conn.execute("SELECT COUNT(*) FROM empty_task_cache WHERE task_key=?", (rmq_probe_key,)).fetchone()[0] == 0
+
+
+
